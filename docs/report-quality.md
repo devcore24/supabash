@@ -60,6 +60,12 @@ result = evaluate_report_quality(report, expectations)
 assert result["passed"], result["checks"]
 ```
 
+## What a passing gate does not establish
+
+Report lint validates structure and selected consistency rules, not the truth of every finding. A passing gate does not establish live tool readiness, fresh vulnerability data, working credentials, exploitability, complete security coverage, or correct/version-specific compliance mappings.
+
+Fixtures exercise report logic. Live vulnerable, protected, and failure scenarios with independent expected outcomes are still required for a defensible performance claim. Failed or skipped checks must not be counted as clean results. See [release validation requirements](release-scope.md#definition-of-a-finished-bounded-release).
+
 ## Development verification
 
 ```bash
@@ -70,7 +76,7 @@ venv/bin/python -m pytest -q \
   tests/test_benchmark_report_cli.py
 ```
 
-The full offline suite remains authoritative:
+Run the full offline regression suite as well; this is separate from live integration validation:
 
 ```bash
 venv/bin/python -m pytest -q

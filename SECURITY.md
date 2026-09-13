@@ -2,32 +2,25 @@
 
 ## Supported Versions
 
-Supabash is in active development (Beta). Security fixes are applied to the latest code only.
-
-| Version / Branch | Supported |
-| --- | --- |
-| `main` (latest commit) | ✅ |
-| Latest release (if any) | ✅ |
-| Older releases | ❌ |
+Supabash is in active development (Beta). Security fixes target the latest code on `main`. There is no maintained backport branch or security-response service-level agreement; users of older releases should update once a fix is available.
 
 ## Reporting a Vulnerability
 
-Please **do not** open a public issue for security vulnerabilities.
+Do not publish vulnerability details, credentials, customer data, or a working exploit in a public issue.
 
-**Preferred**: Use GitHub Security Advisories
-- Go to **Security → Advisories → New draft advisory** in this repository.
+When GitHub private vulnerability reporting is enabled, use **Security → Report a vulnerability** in this repository. If that option is unavailable, open an issue requesting a private contact channel **without disclosing the vulnerability**.
 
-Include:
-- A clear description of the issue and impact
-- Steps to reproduce (PoC if possible)
-- Affected version/commit
-- Any logs or screenshots that help verify the issue
+Include privately:
 
-**Response timeline**
-- Acknowledgment within **72 hours**
-- Status updates at least **weekly** until resolution
+- A description of the issue and impact.
+- Minimal steps to reproduce and the affected version/commit.
+- Sanitized logs or screenshots that help verify the issue.
+- Any scope assumptions needed to reproduce safely.
 
-If the report is accepted, we’ll coordinate a fix and disclosure timeline with you.
-If it’s declined (e.g., not reproducible or out of scope), we’ll explain why.
+## Response expectations
 
-Thank you for helping keep Supabash secure.
+Reports are handled on a best-effort basis. This project does not promise a fixed acknowledgment or resolution time, continuous monitoring, or 24/7 incident response.
+
+For an accepted report, the maintainers aim to coordinate a fix and disclosure with the reporter. Do not use production customer systems to demonstrate an issue without their explicit authorization.
+
+See [release scope and known limitations](docs/release-scope.md) before relying on Supabash in a security or compliance engagement.

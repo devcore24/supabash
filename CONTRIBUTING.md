@@ -2,6 +2,10 @@
 
 Supabash is a security automation tool. Contributions must preserve safety defaults and should not make it easier to misuse the project.
 
+## Current priorities
+
+The active scope is the [bounded release checklist](TODO.md): reliable existing workflows, trustworthy reports, reproducible validation, and packaging. Historical roadmaps are not an approved queue of new features. Please discuss broad integrations, UI/platform changes, or new scanners before implementing them.
+
 ## Development setup
 
 ### 1) Clone + venv
@@ -32,7 +36,7 @@ venv/bin/python -m pytest -q
 
 ## Pull request checklist
 
-- Tests pass locally.
+- Offline tests pass locally; any live integration validation is reported separately, including skips and missing prerequisites.
 - Docs updated (if behavior or flags changed).
 - New flags include sane defaults and help text.
 - Changes do not break existing CLI commands (`scan`, `audit`, `chat`, `config`).

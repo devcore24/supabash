@@ -1,5 +1,7 @@
 # Agentic Audit, Chat, QA, and Benchmark Roadmap
 
+> **Deferred research, not active release scope.** This document preserves earlier design ideas. Some components have since been implemented; remaining phases are not delivery commitments. Use the [active checklist](../TODO.md), [release scope](release-scope.md), and [current workflow](ai-audit-workflow.md) to determine present behavior and priorities.
+
 This document captures the current reasoning for how Supabash should evolve from a strong evidence-collection engine into a smarter, more Codex-like audit system without sacrificing deterministic truth.
 
 It focuses on:

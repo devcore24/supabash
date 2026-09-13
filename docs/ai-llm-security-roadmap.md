@@ -1,5 +1,7 @@
 # AI / LLM Security Roadmap
 
+> **Deferred research, not active release scope.** This document preserves earlier design ideas. Some components have since been implemented; remaining phases are not delivery commitments. Use the [active checklist](../TODO.md), [release scope](release-scope.md), and [current workflow](ai-audit-workflow.md) to determine present behavior and priorities.
+
 This document captures the current reasoning for how Supabash should expand into AI / LLM red-team and blue-team security work without turning the CLI into a pile of special-purpose commands.
 
 ## Why This Matters

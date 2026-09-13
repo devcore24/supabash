@@ -1,8 +1,30 @@
-# 📝 Supabash Development Roadmap
+# Supabash Release Checklist
 
-This document outlines the step-by-step tasks required to build **Supabash**, the AI-driven security audit agent.
+The immediate goal is a credible, bounded Beta release of the existing audit-and-report workflow. We are not treating every past idea as a requirement for completion.
 
----
+The [release scope and known limitations](docs/release-scope.md) define what is included and what remains unvalidated.
+
+## Active priorities
+
+- [ ] **Validate one clean-install workflow.** Record the Linux/WSL setup, selected tool versions, Doctor results, authorized lab command, and generated reports. Include a separate standalone-terminal check for the experimental Codex backend.
+- [ ] **Close report-trust gaps in the advertised coverage.** Distinguish observations from verified findings and failed/skipped checks from clean results. Review framework-version references. Fix NetExec installation/authentication interpretation before advertising that optional path as validated, or keep it explicitly outside release coverage.
+- [ ] **Publish a small reproducible benchmark.** Include vulnerable, protected, and tool-error cases; independent expected outcomes; false positives and missed findings; and runtime/cost measurements where applicable. Existing report fixtures alone do not satisfy this.
+- [ ] **Package and demonstrate the release.** Pass offline tests and CI, test a wheel in a fresh environment, publish sanitized sample evidence/reports and exact reproduction instructions, then choose a release version/tag.
+
+These boxes are release acceptance checks, not a list of missing implementations: several building blocks already exist but still need end-to-end validation.
+
+## Scope freeze
+
+No new arsenal, provider expansion, UI rewrite, plugin/MCP layer, autonomous code patching, or hosted SaaS is required to finish this release. New proposals should justify why they are necessary for the validated workflow before entering the active checklist.
+
+Commercial next step, if pursued: test a fixed-scope, reviewed technical-readiness service with real customer demand before building multi-tenant infrastructure. No claim of automated certification or unattended compliance assurance.
+
+## Historical notes and deferred ideas
+
+The notes below preserve previous implementation history and ideas. Their original “Current”, “Next”, and “Planned” labels are historical; they do not override the active priorities above or imply that every unchecked item will ship.
+
+<details>
+<summary>Previous phases and tool wishlist</summary>
 
 ## 🎯 Phase 11: Autonomous Agentic Audit Kernel (Current)
 *Goal: make `ai-audit` behave like a true iterative security analyst loop (observe → reason → act → reassess), prioritizing adaptive autonomy over fixed list execution.*
@@ -439,3 +461,5 @@ This document outlines the step-by-step tasks required to build **Supabash**, th
 - [ ] **Impacket Tools:** Network protocol manipulation for Windows/AD environments.
 - [ ] **John the Ripper:** Offline password cracking for captured hashes.
 - [ ] **Hashcat:** GPU-accelerated password recovery.
+
+</details>

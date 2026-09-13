@@ -1,6 +1,6 @@
 # Packaging & Release Guide
 
-This guide explains how to package **Supabash** for distribution and how to cut a release.
+This guide explains how to package **Supabash** and cut a release after the [bounded release checklist](../TODO.md) is satisfied. Pushing changes to `main` is not, by itself, a production-readiness claim or a published release.
 
 ## Prerequisites
 
@@ -36,6 +36,8 @@ Outputs are written to `dist/`:
 - `dist/supabash-<version>-py3-none-any.whl`
 - `dist/supabash-<version>.tar.gz`
 
+Current builds emit setuptools deprecation warnings for the legacy license-metadata format in `pyproject.toml`. These are not build failures, but the metadata needs migration before future build-tool compatibility is assumed; the project's AGPL license is unchanged.
+
 ## Test the built artifact locally
 
 Create a fresh venv and install from the wheel:
@@ -64,41 +66,31 @@ twine upload dist/*
 
 Notes:
 - Use a scoped API token (recommended).
-- Never commit tokens into `config.yaml` or the repo.
+- Keep tokens out of tracked files and release artifacts. An ignored private `config.yaml` may hold local runtime keys, but it must never be packaged or uploaded.
 
 ## Git tag + GitHub Release (recommended)
 
-Tag the release:
+After merging the verified changes into `main`, replace `x.y.z` below with the new version from `pyproject.toml`. Check that the tag does not already exist; do not move or overwrite an existing release tag.
 
 ```bash
-git tag -a v0.1.0 -m "v0.1.0"
-git push origin v0.1.0
+VERSION=x.y.z
+git tag -a "v$VERSION" -m "Supabash v$VERSION"
+git push origin "v$VERSION"
 ```
 
 Then create a GitHub Release for the tag and attach the `dist/*` artifacts if desired.
 
-## Optional: Standalone binary (PyInstaller)
+## Standalone binaries
 
-This is not required for normal usage and is best-effort, but can be convenient for users who prefer a single executable.
-
-1) Install:
-
-```bash
-python -m pip install pyinstaller
-```
-
-2) Build:
-
-```bash
-pyinstaller -F -n supabash -m supabash.__main__
-```
-
-3) The binary will be available under `dist/supabash`.
+The supported packaging target for this release is a Python wheel/source distribution. A bundled standalone executable is deferred; it would need separate dependency, asset, scanner-discovery, and clean-machine validation.
 
 ## Release checklist
 
 - Version bumped in `pyproject.toml`
-- `README.md` and `TODO.md` up to date
-- Compliance profile outputs verified in reports (methodology + control tags)
-- Tests passing locally and in CI
-- `supabash doctor` works on a fresh system (or docs updated with manual steps)
+- `README.md`, `TODO.md`, and [known limitations](release-scope.md) match the validated scope
+- Technical conclusions and framework-version references reviewed; failed/skipped checks remain visible
+- Offline tests passing locally and in CI; live integration results reported separately
+- A built wheel installs in a fresh environment, and the selected audit/report workflow runs on the documented Linux/WSL setup
+- Vulnerable, protected, and tool-error lab results are reproducible; publish the commit, tool versions, model/backend settings if used, and exact commands
+- Sanitized sample reports/evidence are included without private targets, credentials, or configuration
+- Codex validation, when advertised, is recorded from a standalone terminal; a mocked test or startup probe is not a live agent run

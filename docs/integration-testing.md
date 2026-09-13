@@ -1,6 +1,6 @@
 # Integration Testing (Optional)
 
-These tests are **opt-in** and require system tools + Docker.
+These live tests are **opt-in** and require the relevant system tools plus Docker. Keep deliberately vulnerable targets local and isolated; only test systems you own or are explicitly authorized to assess. They are separate from the default offline regression suite.
 
 ## 1) Start a vulnerable target (OWASP Juice Shop / DVWA)
 
@@ -34,25 +34,24 @@ WEBGOAT_TZ=America/Boise docker compose -f docker-compose.integration.yml up -d 
 
 ## 2) Run Supabash against it
 
-Use a URL target so web tooling runs on the correct port:
+Use a URL target so web tooling runs on the correct port. Add the lab host to scope first; the baseline examples disable the optional legacy LLM summary:
+
 ```bash
-supabash audit "http://127.0.0.1:3001" --yes
-supabash audit "http://127.0.0.1:3002" --yes
-supabash audit "http://127.0.0.1:3003/WebGoat" --yes
+supabash config --allow-host 127.0.0.1
+supabash audit "http://127.0.0.1:3001" --no-llm --yes
+supabash audit "http://127.0.0.1:3002" --no-llm --yes
+supabash audit "http://127.0.0.1:3003/WebGoat" --no-llm --yes
 # or agentic mode
 export BROWSER_USE_API_KEY=your_browser_use_cloud_key
 supabash ai-audit "http://127.0.0.1:3003/WebGoat" --compliance soc2 --mode normal --yes
 ```
 
 You can also store the Browser-Use key in `config.yaml` under `tools.browser_use.api_key` instead of exporting `BROWSER_USE_API_KEY` each time.
-For shared repos or shared lab machines, prefer env vars over storing a live key in `config.yaml`.
+An owner-only, gitignored `config.yaml` is supported; no `.env` file is required. Never share that private file or copy real keys into `config.yaml.example`. Environment variables are an alternative.
 
-If `browser_use` reports missing API/LLM configuration during agentic runs, reset browser-use sessions and retry in the same shell:
+If `browser_use` reports missing API/LLM configuration, verify the selected key setting in the shell that runs Supabash, then use `supabash doctor --deep` and inspect the reported error. A present key is not proof that the provider accepted it. For missing browser assets, follow the [browser-use setup notes](system-requirements.md#browser-use-browser-driven-agentic-validation).
 
-```bash
-browser-use --json close --all
-browser-use --json run 'Open http://127.0.0.1:3003/WebGoat and stop.' --max-steps 1
-```
+Do not troubleshoot guarded runs by switching to the native browser-use CLI or named sessions: Supabash uses the Python-library path with exact-origin enforcement, and those alternatives do not satisfy its execution boundary. Rerun the scoped Supabash workflow after correcting the underlying failure.
 
 ## 2b) Compare report coverage against WebGoat baseline
 
@@ -89,20 +88,20 @@ Use the comparator as a benchmark aid, not a strict pass/fail oracle. WebGoat is
 ## 3) Optional automated test
 
 ```bash
-SUPABASH_INTEGRATION=1 ./venv/bin/python -m unittest tests.test_integration_juiceshop -q
+SUPABASH_INTEGRATION=1 venv/bin/python -m pytest -q tests/test_integration_juiceshop.py
 ```
 
 Run DVWA integration test:
 ```bash
-SUPABASH_INTEGRATION=1 ./venv/bin/python -m unittest tests.test_integration_dvwa -q
+SUPABASH_INTEGRATION=1 venv/bin/python -m pytest -q tests/test_integration_dvwa.py
 ```
 
 Run Supabase mock integration test:
 ```bash
-SUPABASH_INTEGRATION=1 ./venv/bin/python -m unittest tests.test_integration_supabase -q
+SUPABASH_INTEGRATION=1 venv/bin/python -m pytest -q tests/test_integration_supabase.py
 ```
 
-The test is skipped unless `SUPABASH_INTEGRATION=1` and required binaries are present.
+These tests skip when `SUPABASH_INTEGRATION=1` is absent or required binaries are unavailable. Record skipped tests as missing validation, not as successful live coverage.
 
 For faster iteration, the integration tests default to minimal Nuclei templates:
 `tests/fixtures/nuclei/juiceshop-min.yaml`, `tests/fixtures/nuclei/dvwa-min.yaml`, and
@@ -112,17 +111,25 @@ Override with `SUPABASH_NUCLEI_TEMPLATES=/path/to/templates`.
 Example (explicitly selecting the minimal template):
 ```bash
 SUPABASH_INTEGRATION=1 SUPABASH_NUCLEI_TEMPLATES=tests/fixtures/nuclei/juiceshop-min.yaml \
-  ./venv/bin/python -m unittest tests.test_integration_juiceshop -q
+  venv/bin/python -m pytest -q tests/test_integration_juiceshop.py
 ```
 
 DVWA example:
 ```bash
 SUPABASH_INTEGRATION=1 SUPABASH_NUCLEI_TEMPLATES=tests/fixtures/nuclei/dvwa-min.yaml \
-  ./venv/bin/python -m unittest tests.test_integration_dvwa -q
+  venv/bin/python -m pytest -q tests/test_integration_dvwa.py
 ```
 
 Supabase example:
 ```bash
 SUPABASH_INTEGRATION=1 SUPABASH_NUCLEI_TEMPLATES=tests/fixtures/nuclei/supabase-min.yaml \
-  ./venv/bin/python -m unittest tests.test_integration_supabase -q
+  venv/bin/python -m pytest -q tests/test_integration_supabase.py
 ```
+
+## 4) What to publish with a benchmark
+
+A report fixture passing `benchmark-report` verifies the expectations encoded in that fixture; it does not by itself prove a live vulnerability was found. The current WebGoat comparator is a coverage aid, not an independent exploit oracle.
+
+For the bounded release, add a small set of vulnerable, protected, and tool-error scenarios with independently checked expected outcomes. Publish the commit, target image/version, tool versions, backend/model settings when used, scope, commands, and sanitized reports. Count false positives, expected findings that were missed, and failed/skipped checks separately; include runtime and model cost where available.
+
+Do not claim a CTF pass rate, full compliance coverage, or superiority to another agent from report-shape checks or one local demo. The [release checklist](../TODO.md) remains open until this validation is reproducible.

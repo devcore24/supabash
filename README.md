@@ -1,4 +1,3 @@
-
 # Supabash
 <img src="docs/images/supabash_mouse_mascot_transparentbg_200x227.png" alt="Supabash mascot" width="180" align="left" />
 
@@ -18,11 +17,9 @@
 ![License](https://img.shields.io/badge/License-AGPLv3-blue)
 ![Status](https://img.shields.io/badge/Status-Beta-orange)
 
-> **⚠️ Development Status:** Supabash is in development. Core CLI and baseline audit workflows are production-usable, while some agentic planning paths, cloud posture checks, and Supabase heuristics remain **beta**. Coverage is improving and behavior may change as reliability and compliance mapping mature.  
-> **Status:** **Beta (stabilization + coverage expansion in progress)**
+**Supabash** is a security-audit CLI that orchestrates scanners, optionally uses AI to plan follow-up checks, and produces evidence-backed reports with remediation guidance.
 
-**Supabash** is an AI-powered agentic security audit tool that generates evidence-backed **Supabash Audit** reports.  
-It can be used to prepare for compliance assessments and certifications such as **SOC 2 / ISO 27001 / PCI DSS / DORA / NIS2 / GDPR / BSI**.
+It helps with **technical security and compliance readiness**; it does not certify compliance or replace an independent assessment. See the [release scope and known limitations](docs/release-scope.md).
 
 Example: [reports](example_reports/)
 
@@ -37,80 +34,21 @@ macOS: manual/experimental setup only, untested.
 
 *   **🤖 Autonomous Reasoning (Beta):** Iterative tool-calling planning proposes one best-next action at a time, critiques outcome signal, and replans.
 *   **🛡️ Assessment Coverage:** Infrastructure, web apps, containers, and wireless (experimental) with scope controls.
-*   **📋 Compliance-Mapped:** Optional compliance profiles (PCI, SOC2, ISO 27001, DORA, NIS2, GDPR, BSI) tune tool settings and annotate findings with control references for readiness.
+*   **📋 Compliance Context:** Optional profiles (PCI, SOC2, ISO 27001, DORA, NIS2, GDPR, BSI) tune tool settings and add preliminary control references. Mappings require review against the applicable framework version.
 *   **📝 Assessment Reporting + Evidence Packs:** Structured JSON/Markdown/HTML/PDF outputs with severity, evidence, compliance coverage matrix, and recommended next actions.
 *   **📉 Signal Economy Controls:** Repeat-policy filtering + diminishing-returns stopping reduce redundant low-yield agentic actions.
 *   **⚡ Performance:** Combines fast scanners (Rust/Go) with deep-dive frameworks (Python/Ruby).
-*   **🔌 Extensible Design:** Modular wrappers with a configurable tool registry (plugins planned).
+*   **🔌 Shared Tool Registry:** Wrapper aliases, tested versions, startup probes, datasets, and credential requirements are recorded centrally.
 
 ---
 
-## 🛠️ The Arsenal (Toolset)
+## Tool Coverage
 
-Supabash orchestrates the following security tools. **28 wrappers are currently implemented** (✅). Planned tools are marked with 🔜.
+Supabash has **28 implemented wrappers** covering network discovery, web checks, image vulnerabilities, and selected cloud, credential, OSINT, and wireless workflows. See the [implemented-tool table](#implemented-tools) for triggers and coverage.
 
-### 🔍 Recon & Discovery
-*   ✅ **Nmap** (Network mapping & service detection)
-*   ✅ **Masscan** (High-speed port scanning)
-*   ✅ **Rustscan** (Modern, fast port scanner)
-*   ✅ **subfinder** (Subdomain discovery)
-*   ✅ **httpx** (HTTP probing / alive endpoints)
-*   ✅ **Netdiscover** (ARP reconnaissance)
-*   ✅ **Dnsenum** (DNS enumeration)
-*   ✅ **Sslscan** (SSL/TLS analysis)
-*   ✅ **Enum4linux-ng** (SMB/Samba enumeration)
+An implemented wrapper is not a guarantee that every upstream feature is integrated or that every installation is healthy. Specialist tools remain opt-in; Cloud/Supabase coverage and the Codex planner need additional real-world validation. NetExec has [known installation and finding-interpretation gaps](docs/release-scope.md#known-limitations).
 
-### 🌐 Web & Exploit
-*   🔜 **Metasploit Framework** (Exploitation & validation)
-*   ✅ **Sqlmap** (Automated SQL injection)
-*   ✅ **Gobuster** (Directory & file brute-forcing)
-*   ✅ **ffuf** (Fast content discovery / fuzzing)
-*   ✅ **katana** (Crawling / spidering)
-*   ✅ **browser-use** (Browser-driven authenticated workflow checks)
-*   ✅ **Nikto** (Web server scanning)
-*   ✅ **WPScan** (WordPress security scanner)
-*   ✅ **Nuclei** (Template-based vulnerability scanning)
-*   ✅ **Searchsploit** (Offline exploit database)
-
-### 🔐 Credentials & Access
-*   🔜 **Hashcat** (Advanced password recovery)
-*   🔜 **John the Ripper** (Password cracker)
-*   ✅ **Hydra** (Online login brute-forcer)
-*   ✅ **Medusa** (Parallel network login brute-forcer)
-*   ✅ **CrackMapExec/NetExec** (Post-exploitation for AD)
-*   🔜 **Impacket Suite** (Network protocols & packet manipulation)
-
-### 📡 Wireless
-*   ✅ **Aircrack-ng Suite** (WiFi security assessment)
-*   🔜 **Reaver** (WPS attack tool)
-*   🔜 **Bettercap** (MITM & network utility)
-*   🔜 **Wifite** (Automated wireless assessment)
-*   🔜 **Hostapd** (Rogue AP creation)
-
-### 🕵️ Intel & OSINT
-*   ✅ **TheHarvester** (E-mail, subdomain & name harvesting)
-*   🔜 **Recon-ng** (Web reconnaissance framework)
-*   🔜 **Shodan CLI** (IoT search engine)
-*   🔜 **Tcpdump** (Packet analyzer)
-*   🔜 **Wireshark** (Network protocol analyzer)
-
-### 📉 Stress & Performance
-*   🔜 **Hping3** (Packet generator/analyzer)
-*   🔜 **Iperf3** (Network bandwidth measurement)
-*   🔜 **ApacheBench (ab)** (HTTP server benchmarking)
-*   🔜 **Tc/Netem** (Network emulation)
-
-### 🔧 Utilities & Post-Exploitation
-*   🔜 **SSH / Socat / Netcat** (Connectivity & redirection)
-*   🔜 **Mimikatz** (Windows credential extraction helpers)
-*   🔜 **Loot Manager** (Automated evidence collection)
-
-### 📦 Container & Cloud
-*   ✅ **ScoutSuite** (Multi-cloud posture assessment — **beta coverage, not exhaustive**)
-*   ✅ **Prowler** (AWS security best-practice checks — **beta coverage, not exhaustive**)
-*   ✅ **Trivy** (Container image CVE scanning)
-*   ✅ **Supabase Audit** (RLS, URL/key/RPC exposure checks — **beta heuristics, not exhaustive**)
-*   🔜 **Firebase Audit** (rules misconfig, public buckets, exposed keys)
+The immediate priority is reliable evidence and reports from the existing tools. Additional tools and larger platform ideas are deferred in [TODO.md](TODO.md), not requirements for using Supabash.
 
 ---
 
@@ -138,6 +76,8 @@ git clone https://github.com/devcore24/supabash.git && cd supabash && chmod +x i
 Notes:
 - Run the installer as your normal user; it requests `sudo` only for system-level steps and keeps pipx/uv tools plus the project venv in your account.
 - Tool versions come from Supabash's ToolSpec registry. Healthy existing tools are left untouched by default; run `./install.sh --upgrade-tools` to install the tested versions and verify them with deep health checks.
+- Python CLIs use isolated, invoking-user environments. Upgrades recreate the named pipx environment with a verified, fixed Python 3.12 interpreter before installing the pinned package; there is no `pip --user` fallback. Existing conflicting user-bin launchers are preserved in a private `.supabash-*-launchers.*` backup directory.
+- Installation success requires the tool's startup probe and version check, not just an executable on `PATH`. The final summary separates required/core health from optional installation failures. `--upgrade-tools` returns nonzero when a requested upgrade or its runtime assets cannot be verified, but still finishes setting up the Supabash command.
 - Codex CLI authentication is intentionally not installed or modified. The installer only detects it and directs you to `codex login` / `supabash doctor --codex` when setup is incomplete.
 - The installer refreshes **Nuclei templates** for your user on every run (recommended). Disable with `SUPABASH_UPDATE_NUCLEI_TEMPLATES=0 ./install.sh`.
 - If Nuclei ever fails due to missing templates, run `nuclei -update-templates`.
@@ -149,7 +89,34 @@ Notes:
   - export it in the same shell: `export BROWSER_USE_API_KEY=your_browser_use_cloud_key`
   - or set `tools.browser_use.api_key` in `config.yaml`
   - or set `tools.browser_use.api_key_env` to another env var name and let Supabash export it into `BROWSER_USE_API_KEY` before invoking `browser-use`
-- If guarded browser scans still report a missing LLM/API key, verify the key in the same shell with `supabash doctor --deep`. Named sessions and direct/custom CLI commands are intentionally not used by guarded scans.
+- If guarded browser scans report a missing LLM/API key, check the configured key source in the same shell and inspect `supabash doctor --deep`. Doctor does not perform live key validation. Named sessions and direct/custom CLI commands are intentionally not used by guarded scans.
+
+### Optional: WPScan with Docker
+
+WPScan 4.x needs Ruby 3.3 or newer; Ubuntu 24.04's system Ruby is too old.
+If Docker is already installed and accessible **without sudo**, opt into its official image:
+
+```bash
+./install.sh --upgrade-tools --wpscan-docker
+```
+
+This installs `wpscan-docker` alongside any native `wpscan`; Supabash selects a healthy,
+compatible candidate through ToolSpec. The image tag follows the tested registry version,
+and the launcher uses its resolved digest with automatic runtime pulls disabled. The
+installer never installs Docker or changes Docker group membership.
+
+The Linux launcher uses host networking (including localhost lab targets), runs as your
+UID/GID, and persists only WPScan's database/cache. It does not mount your project or home
+directory. The installer initializes/refreshes its dedicated database explicitly and
+reports an update failure separately from a healthy CLI. Native file-input/output options are intentionally restricted in this mode;
+Supabash captures JSON stdout for its own reports. See [system requirements](docs/system-requirements.md)
+for details. Startup/version checks do not establish database freshness, credential validity,
+or scan coverage; those remain runtime checks.
+
+Existing legacy Trivy APT entries are migrated to the current official scoped signing key
+**before** package-list updates. On fresh installs, Trivy uses a checksummed release without
+creating an additional APT repository. A key download/validation failure preserves the old
+configuration and stops the installer; signature verification is never bypassed.
 
 ### Optional: PDF/HTML Report Export (WeasyPrint)
 
@@ -205,7 +172,7 @@ supabash doctor --codex
 ## 🧪 Integration Testing (Optional)
 
 - Docker-based harness: `docker-compose.integration.yml`
-- Guide: `docs/integration-testing.md`
+- Guide: [Integration Testing](docs/integration-testing.md)
   - Targets: OWASP Juice Shop (`:3002`) + DVWA (`:3001`) + Supabase mock (`:4001`) + WebGoat (`:3003`/`:9093`)
 
 Start only WebGoat for focused benchmarking:
@@ -218,52 +185,23 @@ Open WebGoat at `http://127.0.0.1:3003/WebGoat` and WebWolf at `http://127.0.0.1
 
 Enable the opt-in integration tests (skipped unless `SUPABASH_INTEGRATION=1`):
 ```bash
-SUPABASH_INTEGRATION=1 ./venv/bin/python -m unittest tests.test_integration_dvwa -q
-SUPABASH_INTEGRATION=1 ./venv/bin/python -m unittest tests.test_integration_juiceshop -q
-SUPABASH_INTEGRATION=1 ./venv/bin/python -m unittest tests.test_integration_supabase -q
-SUPABASH_INTEGRATION=1 ./venv/bin/python -m unittest discover -s tests -q
+SUPABASH_INTEGRATION=1 venv/bin/python -m pytest -q tests/test_integration_dvwa.py
+SUPABASH_INTEGRATION=1 venv/bin/python -m pytest -q tests/test_integration_juiceshop.py
+SUPABASH_INTEGRATION=1 venv/bin/python -m pytest -q tests/test_integration_supabase.py
 ```
 
 ---
 
-## 🧭 AI Audit Workflow
+## Documentation
 
-For deterministic report checks and benchmark thresholds, see [Report Quality and Benchmark Gates](docs/report-quality.md).
+- [Audit workflow and Codex planner boundaries](docs/ai-audit-workflow.md)
+- [Report quality and benchmark gates](docs/report-quality.md)
+- [System requirements and troubleshooting](docs/system-requirements.md)
+- [Release scope, limitations, and validation requirements](docs/release-scope.md)
+- [Bounded release checklist](TODO.md)
+- [Packaging and release guide](docs/release.md)
 
-For a clear breakdown of how `ai-audit` selects tools and produces its final report:
-- [AI Audit Workflow](docs/ai-audit-workflow.md)
-
-## 🧠 GenAI / LLM Security Roadmap
-
-Supabash is also being planned as a universal AI security workflow for GenAI applications, agents, RAG systems, browser agents, coding agents, and MCP-connected systems.
-
-Key design choice:
-
-- keep one main AI audit workflow
-- avoid command sprawl
-- move specialized red-team / blue-team / benchmark behavior into internal modules and planner logic
-
-Roadmap and reasoning:
-
-- strategy and external references: [AI / LLM Security Roadmap](docs/ai-llm-security-roadmap.md)
-- planned implementation phases: [TODO.md](TODO.md)
-
-## 🧭 Agentic Audit, Chat, and QA Roadmap
-
-Supabash is also being planned to become smarter at the audit-decision, report-review, and operator-interaction layers without giving up deterministic evidence collection.
-
-Key direction:
-
-- keep raw evidence deterministic
-- add deterministic report lint
-- add structured LLM QA overlays
-- measure quality with benchmark suites
-- make chat/TUI the main operator-facing control plane
-
-Roadmap and reasoning:
-
-- implementation strategy: [Agentic Audit, Chat, QA, and Benchmark Roadmap](docs/agentic-audit-chat-roadmap.md)
-- planned implementation phases: [TODO.md](TODO.md)
+Earlier GenAI, chat/TUI, and agent-expansion roadmaps are retained as deferred research, not active release commitments.
 
 ## 💻 Usage
 
@@ -272,17 +210,17 @@ Once installed, the `supabash` command is available globally.
 ### 1. Basic Recon Scan
 Launch a basic recon scan against a target.
 ```bash
-# Ensure the target is listed in core.allowed_hosts in config.yaml (recommended),
-# or pass --force to bypass the scope check.
+# Replace this example with a target you own or have explicit permission to test.
+supabash config --allow-host 192.168.1.10
 supabash scan 192.168.1.10 --yes
 ```
 Note: when running without `sudo`, Supabash will automatically skip Nmap root-only flags (like `-O` OS detection) and fall back to non-root-safe scans.
 
-### 2. Full Application Audit
-Run a comprehensive audit including recon, web scanning, and optional container scanning, then generate a report.
+### 2. Technical Security Audit
+Run a scoped baseline including recon, web checks, and optional container scanning, then generate a report.
 ```bash
-# Ensure the target is listed in core.allowed_hosts in config.yaml (recommended),
-# or pass --force to bypass the scope check.
+# Replace this example with a target you own or have explicit permission to test.
+supabash config --allow-host 192.168.1.10
 supabash audit 192.168.1.10 --yes
 # include container image scan
 supabash audit 192.168.1.10 --container-image my-app:latest --yes
@@ -296,25 +234,10 @@ supabash audit "http://192.168.1.10/?id=1" --yes
 supabash audit 192.168.1.10 --yes --remediate --max-remediations 5 --min-remediation-severity HIGH
 # opt-in: run nikto too (slow)
 supabash audit "http://192.168.1.10" --yes --nikto
-# opt-in: credential bruteforce (high impact/noisy; requires explicit authorization + wordlists)
-supabash audit 192.168.1.10 --yes --hydra --hydra-services ssh --hydra-usernames users.txt --hydra-passwords passwords.txt
-# opt-in: medusa bruteforce (defaults module/port from nmap)
-supabash audit 192.168.1.10 --yes --medusa --medusa-usernames users.txt --medusa-passwords passwords.txt
-# opt-in: CrackMapExec/NetExec (with creds or explicit args)
-supabash audit 192.168.1.10 --yes --crackmapexec --cme-username admin --cme-password secret --cme-protocol smb --cme-enum shares,users
-# opt-in: OSINT (domain targets only)
-supabash audit example.com --yes --theharvester --theharvester-sources crtsh,otx
-# opt-in: LAN discovery (private CIDR; requires sudo)
-sudo supabash audit 192.168.1.10 --yes --netdiscover --netdiscover-range 192.168.1.0/24
-# opt-in: WiFi capture (requires monitor mode; use --aircrack-airmon to auto toggle)
-sudo supabash audit 192.168.1.10 --yes --aircrack --aircrack-interface wlan0mon
-# opt-in: cloud posture checks (requires cloud credentials)
-supabash audit 192.168.1.10 --yes --scoutsuite --scoutsuite-provider aws
-supabash audit 192.168.1.10 --yes --prowler
 ```
 Note: Supabash writes JSON + Markdown by default; HTML/PDF exports are optional via `core.report_exports`. Avoid running `supabash audit` with `sudo` unless you need root-only scan modes; otherwise your report files may be owned by root.
 If web tools show `Executable not found`, install system requirements via `install.sh` or `docs/system-requirements.md`.
-Cloud posture checks and Supabase audits are **beta** and not comprehensive; validate findings with manual review where required.
+Credential testing, LAN discovery, wireless capture, and cloud checks are specialist opt-ins documented in the CLI reference below; they are not part of this quick start. Cloud posture checks and Supabase audits are not comprehensive. Review the [known limitations](docs/release-scope.md#known-limitations) before using their findings.
 
 ### 2b. AI Audit (Baseline + Agentic Expansion)
 AI audit combines the deterministic `audit` pipeline with a bounded planning and expansion phase for additional evidence collection (useful when Nmap finds multiple web ports). It produces one unified report. The existing `legacy` planner remains the default.
@@ -398,8 +321,9 @@ The integration is deliberately narrow:
 Run this backend only against systems you are authorized to assess. A successful Codex preflight does not bypass Supabash consent, allowed-host, public-IP, rate, or tool-specific safety controls.
 
 ### 3. Container Image Scan
-Scan a local Docker image for CVEs and configuration issues (via Trivy).
+Scan a container image for known package vulnerabilities via Trivy. Supabash currently exposes image scanning, not Trivy's filesystem/repository or misconfiguration-scanning modes.
 ```bash
+supabash config --allow-host 127.0.0.1
 supabash audit 127.0.0.1 --container-image my-app:latest --yes
 ```
 
@@ -673,10 +597,10 @@ supabash scan 192.168.1.10 --scanner rustscan --profile stealth --rustscan-batch
 - Coverage-debt behavior: unresolved HIGH/CRITICAL clusters are prioritized first, and endpoint-level evidence such as `/api/v1/status/config` or `/rest/v1/` is preserved instead of being collapsed back to host root.
 - SQLMap harvesting is conservative by design: Supabash strips evidence suffixes from discovered URLs and blocks object-store style query candidates such as `list-type`, `prefix`, and `delimiter` from becoming automatic SQLMap targets.
 - Object-store readiness checks no longer treat `HTTP 200 /` alone as a confirmed HIGH anonymous bucket listing; HIGH requires listing-style proof such as S3/MinIO listing markers.
-- Offline/no-LLM mode: set `llm.enabled=false` in `config.yaml` or pass `--no-llm` on `audit`/`ai-audit`.
-- Local-only LLM mode (privacy): set `llm.local_only=true` to allow only `ollama`/`lmstudio` providers.
+- Disable the legacy LLM with `llm.enabled=false` or `--no-llm` on `audit`/`ai-audit`. This does not make network scanning offline; the explicitly selected Codex backend rejects `--no-llm`.
+- Local-only legacy LLM mode: `llm.local_only=true` permits only `ollama`/`lmstudio` providers in the legacy client. It is not a global network/privacy switch and does not govern the separate Codex or browser-use integrations.
 - LLM credentials: a private, Git-ignored, owner-only `config.yaml` may store keys directly in `llm.<provider>.api_key`; no `.env` file is required, and the Doctor reports this only as an advisory warning. For shared or deployed configs, use `llm.<provider>.api_key_env` and export the named variable. OpenAI, Anthropic, Gemini, and Mistral default to `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `GEMINI_API_KEY`, and `MISTRAL_API_KEY`. A real inline value takes precedence; empty values and placeholders such as `YOUR_OPENAI_KEY` or `${OPENAI_API_KEY}` are never sent as credentials.
-- Restrict scope via `core.allowed_hosts` (IPs/hosts/CIDRs/wildcards like `*.corp.local`); add your own infra there. Use `--force` on `scan`/`audit` to bypass.
+- Restrict scope via `core.allowed_hosts` (IPs/hosts/CIDRs/wildcards like `*.corp.local`); add only authorized targets. `--force` on `scan`/`audit` bypasses this check; it does not grant permission to assess a target.
 - Public IP guardrail: IP-literal public targets are blocked by default; enable with `core.allow_public_ips=true`, `supabash config --allow-public-ips`, or per-run `--allow-public` (only if authorized).
 - Edit allowed hosts via CLI: `supabash config --allow-host 10.0.0.0/24`, `supabash config --remove-host 10.0.0.0/24`, `supabash config --list-allowed-hosts`.
 - Manage providers, API keys, and models with `supabash config`.
@@ -700,7 +624,11 @@ supabash scan 192.168.1.10 --scanner rustscan --profile stealth --rustscan-batch
 
 ---
 
+<a id="implemented-tools"></a>
+
 ## ✅ Implemented Wrappers (28 Tools)
+
+This lists integrated adapters, not a claim of exhaustive coverage or successful live validation. Check the selected tools with `supabash doctor --deep` and review failed/skipped checks in each report.
 
 ### Core Audit Pipeline (runs by default)
 Fast discovery (rustscan/masscan) → targeted Nmap service detection → httpx probing → broad Nuclei pass (deduped live targets) → prioritized deep web scans (WhatWeb/Gobuster/Katana) (+ conditional Dnsenum/sslscan/enum4linux-ng, and optional Sqlmap/Supabase Audit/Trivy/WPScan)
@@ -737,7 +665,7 @@ Fast discovery (rustscan/masscan) → targeted Nmap service detection → httpx 
 |------|---------|---------|
 | **Hydra** | Login brute-forcing | `--hydra` + wordlists |
 | **Medusa** | Parallel login brute-forcing | `--medusa` |
-| **CrackMapExec/NetExec** | AD/Windows post-exploitation | `--crackmapexec` |
+| **NetExec / legacy CrackMapExec aliases** | AD/Windows enumeration and authentication checks; [known limitations](docs/release-scope.md#known-limitations) | `--crackmapexec` |
 | **TheHarvester** | OSINT (emails, subdomains) | `--theharvester` (domain targets) |
 
 ### Wireless (1 tool)
@@ -814,17 +742,17 @@ Usage of Supabash for attacking targets without prior mutual consent is illegal.
 
 ## 📄 License
 
-Supabash is licensed under the GNU Affero General Public License v3.0 (AGPL-3.0). See `LICENSE`.
+Supabash is licensed under the GNU Affero General Public License v3.0 (AGPL-3.0). See [LICENSE](LICENSE).
 
 ---
 
 ## 🤝 Contributing
 
-Contributions are welcome! Please read `CONTRIBUTING.md` for details on our code of conduct and the process for submitting pull requests.
+Contributions are welcome. Please read [CONTRIBUTING.md](CONTRIBUTING.md) for setup, safety expectations, and pull-request requirements.
 
 CI runs unit tests automatically via GitHub Actions (`.github/workflows/ci.yml`).
 
-Release/packaging guide: `docs/release.md`.
+Release/packaging guide: [docs/release.md](docs/release.md).
 
 1.  Fork the repository
 2.  Create your feature branch (`git checkout -b feature/AmazingFeature`)

@@ -11,7 +11,7 @@ The output is a **Supabash Audit** report intended for compliance preparation an
 
 1) **Baseline audit (deterministic, no LLM)**
    - Runs the standard audit pipeline with LLM disabled.
-   - Produces a complete baseline report.
+   - Records baseline results, including checks that failed or were skipped; this is not a guarantee of complete target coverage.
    - Current baseline order is: fast discovery -> nmap/httpx -> broad nuclei on live web targets -> deep web tools on prioritized targets -> readiness probes -> selective follow-up helpers such as sqlmap/supabase checks.
    - Implemented by calling `AuditOrchestrator.run()` from `audit.py`.
 
@@ -22,7 +22,7 @@ The output is a **Supabash Audit** report intended for compliance preparation an
 3) **Report assembly (combined)**
    - Merges baseline + agentic results.
    - Recomputes findings, adds optional LLM summary/remediation.
-   - Writes a single JSON report (plus optional Markdown/HTML/PDF if enabled).
+   - Writes JSON and Markdown reports, with optional HTML/PDF exports if enabled.
    - For compliance runs, includes scope assumptions, coverage matrix, not-assessable areas, and recommended next actions.
 
 ---
@@ -31,7 +31,7 @@ The output is a **Supabash Audit** report intended for compliance preparation an
 
 ### 1) Baseline run comes first
 `AIAuditOrchestrator.run()` calls the baseline audit with `use_llm=False`.  
-This ensures the core pipeline always runs, even if the LLM fails.
+The legacy backend can retain this baseline if planning is unavailable. An explicitly selected Codex backend must pass preflight before any baseline scan; see the fallback section below.
 
 ### 2) Allowed tools are explicitly filtered
 The agentic phase only allows tools that:
@@ -120,7 +120,7 @@ The default `legacy` backend follows `llm.enabled` and `--no-llm`; disabling the
 4) Findings are **recomputed** from the combined results
 5) Optional **LLM summary/remediation** is applied (if enabled)
 6) Optional **compliance tags** are added
-7) JSON report is written; Markdown/HTML/PDF are optional exports
+7) JSON and Markdown reports are written; HTML/PDF are optional exports
 
 The combined report also exposes run-quality metrics such as:
 - total/unique/duplicate findings
@@ -137,7 +137,9 @@ The combined report also exposes run-quality metrics such as:
 - Tool calling cannot bypass hard constraints or enable disabled tools.
 - Codex is a schema-constrained planner only: it runs read-only in an empty private workspace with user config, rules, global AGENTS instructions, generated context, web access, and direct tool features disabled or rejected. Supabash remains the only scanner executor.
 - Codex protocol capture fails closed on incomplete, malformed, truncated, unknown-action, or direct-tool events. The optional trace contains bounded structural metadata rather than raw model or tool payloads.
-- Report output is deterministic and auditable.
+- Report ordering, normalization, and lint use deterministic logic. Scanner responses and model-generated content can vary; recorded evidence and traces support review, not a promise of identical reruns.
 - Low-signal duplicate `INFO` findings are suppressed in the final finding list while raw tool evidence remains preserved in the evidence/result artifacts.
 - Deep web follow-up can skip a target that becomes unavailable after baseline pressure instead of continuing to hammer an unhealthy service.
 - Disabled tools should be recorded as skipped rather than being reported as if they ran.
+
+For supported scope, preliminary compliance mappings, and outstanding validation work, see [Release Scope and Known Limitations](release-scope.md).
