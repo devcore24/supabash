@@ -1,9 +1,11 @@
 import json
 import re
+import shlex
 from typing import Dict, List, Any, Optional
 from supabash.runner import CommandRunner, CommandResult
 from supabash.logger import setup_logger
 from supabash.tool_settings import resolve_timeout_seconds
+from supabash.tool_registry import resolve_tool_executable
 
 logger = setup_logger(__name__)
 
@@ -41,7 +43,10 @@ class WPScanScanner:
         """
         logger.info(f"Starting WPScan on {target}")
 
-        command = ["wpscan", "--url", target, "--format", "json", "--no-banner"]
+        executable = resolve_tool_executable("wpscan", require_healthy=True)
+        if not executable:
+            return {"success": False, "error": "No healthy WPScan installation was found", "scan_data": {}}
+        command = [executable, "--url", target, "--format", "json", "--no-banner"]
 
         if api_token:
             command.extend(["--api-token", api_token])
@@ -50,7 +55,10 @@ class WPScanScanner:
             command.extend(["--enumerate", enumerate])
 
         if arguments:
-            command.extend(arguments.split())
+            try:
+                command.extend(shlex.split(arguments))
+            except ValueError as exc:
+                return {"success": False, "error": f"Invalid WPScan arguments: {exc}", "scan_data": {}}
 
         timeout = resolve_timeout_seconds(timeout_seconds, default=1200)
         kwargs = {"timeout": timeout}
@@ -72,6 +80,13 @@ class WPScanScanner:
             }
 
         parsed = self._parse_json_output(result.stdout)
+        if "parse_error" in parsed:
+            return {
+                "success": False,
+                "error": "WPScan did not produce a valid JSON report",
+                "raw_output": result.stdout,
+                "command": result.command,
+            }
         return {
             "success": True,
             "scan_data": parsed,
@@ -84,6 +99,12 @@ class WPScanScanner:
         """
         try:
             data = json.loads(output)
+            if not isinstance(data, dict):
+                return {"raw_output": output, "parse_error": "expected a JSON object"}
+            if data.get("scan_aborted"):
+                return {"raw_output": output, "parse_error": "WPScan scan was aborted"}
+            if not data.get("target_url"):
+                return {"raw_output": output, "parse_error": "missing target_url in scan report"}
             return {
                 "target_url": data.get("target_url"),
                 "effective_url": data.get("effective_url"),

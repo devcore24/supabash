@@ -1,6 +1,7 @@
 import json
 import os
 import unittest
+from contextlib import ExitStack
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -451,6 +452,158 @@ class TestDoctorCLI(unittest.TestCase):
             instructions["details"]["files"],
             ["/home/example/.codex/AGENTS.md"],
         )
+
+
+class TestDoctorReporting(unittest.TestCase):
+    def setUp(self):
+        stack = ExitStack()
+        self.addCleanup(stack.close)
+        stack.enter_context(runner.isolated_filesystem())
+        self.config = {
+            "llm": {
+                "provider": "openai",
+                "openai": {"model": "test-model", "api_key": "${OPENAI_API_KEY}"},
+            },
+        }
+        stack.enter_context(
+            patch.object(
+                main_module,
+                "config_manager",
+                SimpleNamespace(config=self.config, config_file=__file__),
+            )
+        )
+        stack.enter_context(
+            patch.object(main_module, "console", main_module.Console(width=180))
+        )
+        stack.enter_context(
+            patch.object(main_module, "_virtual_environment_status", return_value=(True, "venv", {}))
+        )
+        stack.enter_context(patch.object(main_module, "import_module", return_value=object()))
+        self.missing_bins = set()
+        stack.enter_context(
+            patch.object(
+                main_module.shutil,
+                "which",
+                side_effect=lambda name: (
+                    None
+                    if name in self.missing_bins
+                    else name if os.path.isabs(name) else f"/usr/bin/{name}"
+                ),
+            )
+        )
+        self.subprocess_run = stack.enter_context(
+            patch.object(
+                main_module.subprocess,
+                "run",
+                return_value=SimpleNamespace(returncode=0, stdout="tool version 99.0.0\n", stderr=""),
+            )
+        )
+        stack.enter_context(
+            patch("supabash.tool_registry.python_distribution_version", return_value="99.0.0")
+        )
+        self.llm_client = stack.enter_context(patch("supabash.llm.LLMClient"))
+        stack.enter_context(
+            patch.object(CodexRuntime, "inspect", side_effect=AssertionError("unexpected auth check"))
+        )
+
+    def test_success_summary_counts_only_optional_warnings(self):
+        for mode in ([], ["--deep"]):
+            for missing in (set(), {"masscan"}, {"masscan", "rustscan"}):
+                with self.subTest(mode=mode, missing=missing):
+                    self.missing_bins = missing
+                    result = runner.invoke(main_module.app, ["doctor", *mode])
+
+                    self.assertEqual(result.exit_code, 0, result.stdout)
+                    summary = next(line for line in result.stdout.splitlines() if line.startswith("Doctor:"))
+                    suffix = (
+                        f"; {len(missing)} optional warning{'s' if len(missing) != 1 else ''}"
+                        if missing else ""
+                    )
+                    self.assertEqual(summary, f"Doctor: OK (core checks passed{suffix})")
+                    self.assertEqual("Tool checks were presence-only" in result.stdout, not mode)
+
+    def test_json_preserves_legacy_fields_and_counts_optional_warnings(self):
+        for missing in (set(), {"masscan", "rustscan"}):
+            with self.subTest(missing=missing):
+                self.missing_bins = missing
+                result = runner.invoke(main_module.app, ["doctor", "--json"])
+
+                self.assertEqual(result.exit_code, 0, result.stdout)
+                payload = json.loads(result.stdout)
+                self.assertIs(payload["ok"], True)
+                self.assertEqual(payload["check_mode"], "presence_only")
+                self.assertIs(payload["deep_check_run"], False)
+                self.assertEqual(payload["optional_warning_count"], len(missing))
+                for check in payload["checks"]:
+                    self.assertTrue({"name", "ok", "required", "message", "details"} <= check.keys())
+                    self.assertIsInstance(check["ok"], bool)
+                    self.assertIsInstance(check["required"], bool)
+
+    def test_required_failure_still_exits_one_and_is_not_an_optional_warning(self):
+        self.missing_bins = {"nmap", "masscan"}
+        result = runner.invoke(main_module.app, ["doctor"])
+        self.assertEqual(result.exit_code, 1, result.stdout)
+        self.assertIn("Doctor: FAILED", result.stdout)
+        self.assertNotIn("core checks passed", result.stdout)
+
+        result = runner.invoke(main_module.app, ["doctor", "--json"])
+        self.assertEqual(result.exit_code, 1, result.stdout)
+        payload = json.loads(result.stdout)
+        self.assertIs(payload["ok"], False)
+        self.assertEqual(payload["optional_warning_count"], 1)
+
+    def test_deep_optional_probe_failure_remains_a_warning(self):
+        def fake_run(command, **_kwargs):
+            if command[0].lower().endswith("theharvester"):
+                return SimpleNamespace(returncode=1, stdout="", stderr="Traceback (most recent call last):\n")
+            return SimpleNamespace(returncode=0, stdout="tool version 99.0.0\n", stderr="")
+
+        self.subprocess_run.side_effect = fake_run
+        result = runner.invoke(main_module.app, ["doctor", "--deep"])
+        self.assertEqual(result.exit_code, 0, result.stdout)
+        self.assertIn("Doctor: OK (core checks passed; 1 optional warning)", result.stdout)
+
+        result = runner.invoke(main_module.app, ["doctor", "--deep", "--json"])
+        self.assertEqual(result.exit_code, 0, result.stdout)
+        payload = json.loads(result.stdout)
+        self.assertIs(payload["ok"], True)
+        self.assertEqual(payload["optional_warning_count"], 1)
+        harvester = next(check for check in payload["checks"] if check["name"] == "bin:theHarvester")
+        self.assertIs(harvester["ok"], False)
+        self.assertIs(harvester["required"], False)
+
+    def test_llm_key_is_deferred_without_checking_or_disclosing_credentials(self):
+        for api_key in ("", "${OPENAI_API_KEY}", "literal-private-key"):
+            with self.subTest(api_key=api_key):
+                self.config["llm"]["openai"]["api_key"] = api_key
+                result = runner.invoke(main_module.app, ["doctor", "--json"])
+                self.assertEqual(result.exit_code, 0, result.stdout)
+                payload = json.loads(result.stdout)
+                key = next(check for check in payload["checks"] if check["name"] == "llm.key")
+                self.assertIs(key["ok"], True)  # Legacy non-blocking JSON boolean.
+                self.assertIs(key["required"], False)
+                self.assertEqual(key["details"]["validation"], "deferred")
+                self.assertIs(key["details"]["live_check_run"], False)
+                self.assertIn("validation deferred to runtime", key["message"])
+                self.assertIn("no live credential check performed", key["message"])
+                self.assertNotIn("literal-private-key", result.stdout)
+
+                secrets = next(check for check in payload["checks"] if check["name"] == "config.secrets")
+                inline = api_key == "literal-private-key"
+                self.assertIs(secrets["required"], False)
+                self.assertIs(secrets["ok"], not inline)
+                self.assertEqual(payload["optional_warning_count"], int(inline))
+                if inline:
+                    self.assertEqual(secrets["details"]["paths"], ["$.llm.openai.api_key"])
+                    self.assertIn("keep this config private and owner-only", secrets["message"])
+
+                result = runner.invoke(main_module.app, ["doctor", "--verbose"])
+                self.assertEqual(result.exit_code, 0, result.stdout)
+                self.assertRegex(result.stdout, r"llm\.key\s+│\s+DEFERRED")
+                self.assertNotIn("literal-private-key", result.stdout)
+
+        self.assertEqual(self.llm_client.return_value.mock_calls, [])
+        self.subprocess_run.assert_not_called()
 
 
 if __name__ == "__main__":

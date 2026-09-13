@@ -540,7 +540,7 @@
       "executables": [
         {
           "id": "scanner",
-          "candidates": ["wpscan"],
+          "candidates": ["wpscan", "wpscan-docker"],
           "required": true,
           "doctor_check": true,
           "doctor_name": "bin:wpscan",

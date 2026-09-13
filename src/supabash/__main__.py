@@ -2327,8 +2327,15 @@ def doctor(
         model = config_manager.config.get("llm", {}).get(provider, {}).get("model") if provider else None
         add_check("llm.provider", bool(provider), str(provider or "missing"), required=False)
         add_check("llm.model", bool(model), str(model or "missing"), required=False)
-        # Don't fail doctor if key is missing; audit/summary will enforce at runtime.
-        add_check("llm.key", True, "checked at runtime", required=False)
+        # Keep the legacy non-blocking JSON boolean; it does not certify credentials.
+        # Audit/summary will enforce credential requirements at runtime.
+        add_check(
+            "llm.key",
+            True,
+            "validation deferred to runtime; no live credential check performed",
+            required=False,
+            details={"validation": "deferred", "live_check_run": False},
+        )
     except Exception as e:
         add_check("llm", False, f"error: {e}", required=False)
 
@@ -2590,6 +2597,7 @@ def doctor(
         add_check("tool_registry", False, f"error: {exc}", required=True)
 
     required_failed = [c for c in checks if c["required"] and not c["ok"]]
+    optional_warning_count = sum(1 for c in checks if not c["required"] and not c["ok"])
     overall_ok = not required_failed
 
     if json_output:
@@ -2599,6 +2607,7 @@ def doctor(
             json.dumps(
                 {
                     "ok": overall_ok,
+                    "optional_warning_count": optional_warning_count,
                     "check_mode": "deep" if deep else "presence_only",
                     "deep_check_run": bool(deep),
                     "checks": checks,
@@ -2613,7 +2622,10 @@ def doctor(
     table.add_column("Status")
     table.add_column("Message")
     for c in checks:
-        status = "[green]OK[/green]" if c["ok"] else ("[red]FAIL[/red]" if c["required"] else "[yellow]WARN[/yellow]")
+        if c["details"].get("validation") == "deferred":
+            status = "[cyan]DEFERRED[/cyan]"
+        else:
+            status = "[green]OK[/green]" if c["ok"] else ("[red]FAIL[/red]" if c["required"] else "[yellow]WARN[/yellow]")
         msg = c.get("message") or ""
         if verbose and c.get("details"):
             d = c["details"]
@@ -2622,7 +2634,11 @@ def doctor(
         table.add_row(c["name"], status, msg)
     console.print(table)
     if overall_ok:
-        console.print("[green]Doctor: OK[/green]")
+        warning_summary = (
+            f"; {optional_warning_count} optional warning{'s' if optional_warning_count != 1 else ''}"
+            if optional_warning_count else ""
+        )
+        console.print(f"[green]Doctor: OK[/green] (core checks passed{warning_summary})")
         if not deep:
             console.print(
                 "[yellow]Tool checks were presence-only; run "

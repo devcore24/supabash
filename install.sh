@@ -39,6 +39,11 @@ PROWLER_VERSION="${PROWLER_VERSION:-}"
 BROWSER_USE_VERSION="${BROWSER_USE_VERSION:-}"
 WPSCAN_VERSION="${WPSCAN_VERSION:-}"
 MANAGED_PYTHON_312=""
+SUPABASH_WPSCAN_DOCKER="${SUPABASH_WPSCAN_DOCKER:-0}"
+TRIVY_APT_LIST="${TRIVY_APT_LIST:-/etc/apt/sources.list.d/trivy.list}"
+TRIVY_APT_KEY="${TRIVY_APT_KEY:-/usr/share/keyrings/trivy.gpg}"
+declare -A INSTALL_OUTCOMES=()
+declare -A INSTALL_FAILURES=()
 # Optional: update nuclei templates for the invoking (non-root) user after install
 SUPABASH_UPDATE_NUCLEI_TEMPLATES="${SUPABASH_UPDATE_NUCLEI_TEMPLATES:-1}"
 # Healthy existing tools are retained; this flag also refreshes healthy versioned tools.
@@ -95,28 +100,49 @@ install_via_go() {
 
     $SUDO install -m 0755 "${gobin}/${name}" "/usr/local/bin/${name}"
     rm -rf "$tmpdir"
-    if tool_registry_resolve_executable "$name" >/dev/null 2>&1; then
-        success "${name} installed via go install."
-        return 0
-    fi
-    warn "${name} installed via go install, but not found on PATH."
-    return 1
+    verify_installed_tool "$name" go "$version"
 }
 
 migrate_trivy_keyring() {
-    local list_file="/etc/apt/sources.list.d/trivy.list"
-    local new_key="/etc/apt/keyrings/trivy.gpg"
-    if [ -f "$list_file" ] && grep -q "trusted.gpg" "$list_file"; then
-        info "Migrating Trivy apt key to ${new_key} (to silence legacy keyring warning)..."
-        $SUDO mkdir -p /etc/apt/keyrings
-        if $SUDO gpg --no-default-keyring --keyring /etc/apt/trusted.gpg --export aquasecurity | $SUDO tee "$new_key" >/dev/null; then
-            $SUDO chmod a+r "$new_key"
-            $SUDO sed -i "s|/etc/apt/trusted.gpg|${new_key}|g" "$list_file"
-            success "Trivy key migrated to ${new_key}."
-        else
-            warn "Could not export Trivy key from trusted.gpg; leaving existing configuration."
-        fi
+    local list_file="$TRIVY_APT_LIST" new_key="$TRIVY_APT_KEY" tmpdir key_stage list_stage entries source_pattern
+    [ -f "$list_file" ] || return 0
+    # Only migrate the dedicated, known Trivy source; never rewrite unrelated repositories.
+    entries="$(sed 's/#.*$//; /^[[:space:]]*$/d' "$list_file")"
+    source_pattern='^[[:space:]]*deb[[:space:]]+(\[[^]]*\][[:space:]]+)?https://(aquasecurity\.github\.io/trivy-repo/deb|get\.trivy\.dev/deb)/?[[:space:]]+'
+    if ! grep -Eq "$source_pattern" <<<"$entries"; then
+        return 0
     fi
+    if grep -Ev "${source_pattern}[^[:space:]]+[[:space:]]+main[[:space:]]*$" <<<"$entries" | grep -q .; then
+        warn "Trivy source contains custom entries; review ${list_file} before updating APT."
+        return 1
+    fi
+    if ! command -v gpg >/dev/null 2>&1; then
+        warn "Install gnupg to repair the Trivy signing key; signature checks will not be bypassed."
+        return 1
+    fi
+    info "Refreshing the official Trivy APT signing key before updating package lists..."
+    tmpdir="$(mktemp -d)"
+    if ! download_url_to_tmp "https://get.trivy.dev/deb/public.key" "$tmpdir" public.key \
+        || ! gpg --batch --yes --dearmor --output "$tmpdir/trivy.gpg" "$tmpdir/public.key" \
+        || ! gpg --batch --show-keys "$tmpdir/trivy.gpg" >/dev/null 2>&1; then
+        rm -rf "$tmpdir"
+        warn "Could not validate the official Trivy key; existing APT configuration was preserved."
+        return 1
+    fi
+    printf 'deb [signed-by=%s] https://get.trivy.dev/deb generic main\n' "$new_key" >"$tmpdir/trivy.list"
+    $SUDO install -d -m 0755 "$(dirname "$new_key")" || return 1
+    key_stage="$($SUDO mktemp "${new_key}.XXXXXX")" || return 1
+    list_stage="$($SUDO mktemp "${list_file}.XXXXXX")" || return 1
+    if ! $SUDO install -m 0644 "$tmpdir/trivy.gpg" "$key_stage" \
+        || ! $SUDO install -m 0644 "$tmpdir/trivy.list" "$list_stage" \
+        || ! $SUDO mv -f "$key_stage" "$new_key" \
+        || ! $SUDO mv -f "$list_stage" "$list_file"; then
+        $SUDO rm -f "$key_stage" "$list_stage"
+        rm -rf "$tmpdir"
+        return 1
+    fi
+    rm -rf "$tmpdir"
+    success "Trivy repository uses the current scoped signing key."
 }
 
 info() {
@@ -180,9 +206,7 @@ invoking_user_has_command() {
 ensure_invoking_user_pipx() {
     if ! invoking_user_has_command pipx; then
         info "Installing pipx..."
-        $SUDO apt-get install -y pipx || \
-            run_as_invoking_user python3 -m pip install --user pipx --break-system-packages 2>/dev/null || \
-            run_as_invoking_user python3 -m pip install --user pipx || true
+        $SUDO apt-get install -y pipx || return 1
     fi
     if invoking_user_has_command pipx; then
         run_as_invoking_user_shell "pipx ensurepath >/dev/null 2>&1 || true" || true
@@ -196,26 +220,184 @@ ensure_invoking_user_uv() {
         return 0
     fi
     ensure_invoking_user_pipx || true
-    if invoking_user_has_command pipx && run_as_invoking_user_shell "pipx install --force uv"; then
+    if invoking_user_has_command pipx && run_as_invoking_user_shell "pipx install uv"; then
         return 0
     fi
-    run_as_invoking_user python3 -m pip install --user uv --break-system-packages 2>/dev/null || \
-        run_as_invoking_user python3 -m pip install --user uv || true
     invoking_user_has_command uv
 }
 
 ensure_managed_python_312() {
-    if [ -n "$MANAGED_PYTHON_312" ]; then
+    if [ -n "$MANAGED_PYTHON_312" ] && managed_python_is_healthy "$MANAGED_PYTHON_312"; then
         return 0
     fi
     ensure_invoking_user_uv || return 1
     run_as_invoking_user_shell "uv python install 3.12 >/dev/null" || return 1
-    MANAGED_PYTHON_312="$(run_as_invoking_user_shell "uv python find 3.12" 2>/dev/null | tail -n 1)"
+    MANAGED_PYTHON_312="$(run_as_invoking_user_shell "uv python find --managed-python 3.12" 2>/dev/null | tail -n 1)"
     if [[ ! "$MANAGED_PYTHON_312" =~ ^/[A-Za-z0-9._/+:-]+$ ]] \
-        || ! run_as_invoking_user_shell "test -x '$MANAGED_PYTHON_312'"; then
+        || ! managed_python_is_healthy "$MANAGED_PYTHON_312"; then
         MANAGED_PYTHON_312=""
         return 1
     fi
+    # Pin the real interpreter path; later uv patch upgrades must not retarget old venvs.
+    MANAGED_PYTHON_312="$(readlink -f "$MANAGED_PYTHON_312")"
+}
+
+managed_python_is_healthy() {
+    run_as_invoking_user "$1" -I -c \
+        'import sys, _decimal, _contextvars, ssl, sqlite3; assert sys.version_info[:2] == (3, 12)' \
+        >/dev/null 2>&1
+}
+
+run_invoking_user_command() {
+    local command_text
+    printf -v command_text '%q ' "$@"
+    run_as_invoking_user_shell "$command_text"
+}
+
+python_tool_entrypoints() {
+    # Package-owned console scripts, not the registry's alternative tools.
+    case "$1" in
+        netexec) printf '%s\n' nxc netexec NetExec nxcdb ;;
+        prowler) printf '%s\n' prowler ;;
+        scoutsuite) printf '%s\n' scout ;;
+        browser-use) printf '%s\n' browser-use browser browser-use-tui browseruse bu ;;
+        *) return 1 ;;
+    esac
+}
+
+python_tool_owns_launcher() {
+    local namespace
+    case "$3" in
+        netexec) namespace=nxc ;;
+        prowler) namespace=prowler ;;
+        scoutsuite) namespace=ScoutSuite ;;
+        browser-use) namespace=browser_use ;;
+        *) return 1 ;;
+    esac
+    run_invoking_user_command /usr/bin/python3 -I -c '
+import os, pathlib, re, sys
+p, environment, namespace = pathlib.Path(sys.argv[1]), pathlib.Path(sys.argv[2]), sys.argv[3]
+try:
+    if p.lstat().st_uid != os.getuid():
+        raise ValueError()
+    if p.is_symlink():
+        owned = p.resolve().is_relative_to(environment.resolve())
+    else:
+        if not p.is_file():
+            raise ValueError()
+        with p.open("r", encoding="utf-8", errors="replace") as stream:
+            prefix = stream.read(4096)
+        owned = prefix.startswith("#!") and re.search(r"(?m)^from " + re.escape(namespace) + r"(?:\.[A-Za-z0-9_]+)* import ", prefix) is not None
+    sys.exit(0 if owned else 1)
+except (OSError, ValueError):
+    sys.exit(1)
+' "$1" "$2" "$namespace"
+}
+
+install_isolated_python_tool() {
+    local tool_id="$1" package="$2" package_spec="$3" version="${4:-}"
+    local log_file pipx_root bin_dir candidate executable public_path backup_dir=""
+    local -a package_launchers
+    validate_tool_spec_manifest || {
+        record_install_failure "$tool_id" pipx "invalid ToolSpec registry"
+        return 1
+    }
+    ensure_invoking_user_pipx && ensure_managed_python_312 || {
+        record_install_failure "$tool_id" pipx "managed Python 3.12/pipx unavailable"
+        return 1
+    }
+    if ! pipx_root="$(run_invoking_user_command pipx environment --value PIPX_LOCAL_VENVS)" \
+        || ! bin_dir="$(run_invoking_user_command pipx environment --value PIPX_BIN_DIR)"; then
+        record_install_failure "$tool_id" pipx "could not query pipx environment paths"
+        return 1
+    fi
+    if [[ "$pipx_root" != /* || "$bin_dir" != /* || ! "$package" =~ ^[a-z0-9][a-z0-9-]*$ ]]; then
+        record_install_failure "$tool_id" pipx "invalid pipx environment paths"
+        return 1
+    fi
+    mapfile -t package_launchers < <(python_tool_entrypoints "$package")
+    if [ "${#package_launchers[@]}" -eq 0 ]; then
+        record_install_failure "$tool_id" pipx "no reviewed package entrypoints are configured"
+        return 1
+    fi
+    # Refuse collisions before touching a working environment or any launcher.
+    for candidate in "${package_launchers[@]}"; do
+        executable="${bin_dir}/${candidate}"
+        if run_invoking_user_command test -e "$executable" || run_invoking_user_command test -L "$executable"; then
+            if run_invoking_user_command test -d "$executable"; then
+                record_install_failure "$tool_id" pipx "refusing to replace directory ${executable}"
+                return 1
+            fi
+            if ! python_tool_owns_launcher "$executable" "${pipx_root}/${package}" "$package"; then
+                record_install_failure "$tool_id" pipx "refusing to replace an unrelated or non-owned launcher ${executable}"
+                return 1
+            fi
+        fi
+    done
+    info "Installing/repairing ${package_spec} in an isolated Python 3.12 environment..."
+    log_file="$(mktemp "${TMPDIR:-/tmp}/supabash-${package}-pipx.XXXXXX.log")" || {
+        record_install_failure "$tool_id" pipx "could not create private installation log"
+        return 1
+    }
+    # Reinstall reuses the old package spec. Remove only this named environment,
+    # then install the new pinned spec; never use install --force --python.
+    if run_invoking_user_command test -d "${pipx_root}/${package}"; then
+        if ! run_invoking_user_command pipx uninstall "$package" >"$log_file" 2>&1; then
+            record_install_failure "$tool_id" pipx "could not remove old environment; see ${log_file}"
+            return 1
+        fi
+    fi
+    # Old pip --user fallbacks can leave regular scripts in pipx's bin directory.
+    # Preserve those launchers before pipx exposes the isolated replacements.
+    for candidate in "${package_launchers[@]}"; do
+        executable="${bin_dir}/${candidate}"
+        if run_invoking_user_command test -e "$executable" || run_invoking_user_command test -L "$executable"; then
+            if run_invoking_user_command test -d "$executable"; then
+                record_install_failure "$tool_id" pipx "refusing to replace directory ${executable}"
+                return 1
+            fi
+            if ! python_tool_owns_launcher "$executable" "${pipx_root}/${package}" "$package"; then
+                record_install_failure "$tool_id" pipx "refusing to replace an unrelated or non-owned launcher ${executable}"
+                return 1
+            fi
+            if [ -z "$backup_dir" ]; then
+                backup_dir="$(run_invoking_user_command mktemp -d "${bin_dir}/.supabash-${package}-launchers.XXXXXX")" || {
+                    record_install_failure "$tool_id" pipx "could not create private launcher backup directory"
+                    return 1
+                }
+            fi
+            run_invoking_user_command mv -- "$executable" "$backup_dir/" || {
+                record_install_failure "$tool_id" pipx "could not preserve launcher ${executable} in ${backup_dir}"
+                return 1
+            }
+        fi
+    done
+    if ! run_invoking_user_command env -u PYTHONHOME -u PYTHONPATH -u VIRTUAL_ENV \
+        pipx install --python "$MANAGED_PYTHON_312" "$package_spec" >>"$log_file" 2>&1; then
+        if [ -n "$backup_dir" ]; then
+            warn "Previous ${package} launchers were preserved in ${backup_dir}."
+        fi
+        record_install_failure "$tool_id" pipx "installation failed; see ${log_file} (no user-site fallback)"
+        return 1
+    fi
+    if ! managed_python_is_healthy "${pipx_root}/${package}/bin/python"; then
+        record_install_failure "$tool_id" pipx "new environment failed Python 3.12 standard-library checks; see ${log_file}"
+        return 1
+    fi
+    rm -f "$log_file"
+    # Verify the new public launcher, not an unrelated healthy fallback.
+    while IFS= read -r candidate; do
+        [[ "$candidate" != */* ]] || continue
+        executable="${pipx_root}/${package}/bin/${candidate}"
+        [ -f "$executable" ] && [ -x "$executable" ] || continue
+        public_path="$(resolve_invoking_user_command "$candidate" || true)"
+        if [ -n "$public_path" ] && [ "$(readlink -f "$public_path")" = "$(readlink -f "$executable")" ]; then
+            verify_installed_tool "$tool_id" pipx "$version" "$public_path"
+            return $?
+        fi
+    done < <(jq -r --arg id "$tool_id" '.tools[] | select(.id == $id) | .executables[0].candidates[]' "$TOOL_SPEC_MANIFEST")
+    record_install_failure "$tool_id" pipx "new environment has no usable public launcher (check PATH/entrypoint collisions)"
+    return 1
 }
 
 check_codex_setup() {
@@ -383,12 +565,52 @@ resolve_invoking_user_command() {
     local candidate resolved
     for candidate in "$@"; do
         resolved="$(run_as_invoking_user_shell "command -v '$candidate'" 2>/dev/null | tail -n 1 || true)"
-        if [[ "$resolved" == /* ]] && [ -x "$resolved" ]; then
+        if [[ "$resolved" == /* ]] && [ -f "$resolved" ] && [ -x "$resolved" ]; then
             printf '%s\n' "$resolved"
             return 0
         fi
     done
     return 1
+}
+
+record_install_failure() {
+    local tool_id="$1" method="$2" reason="$3"
+    INSTALL_FAILURES["$tool_id"]="$reason"
+    INSTALL_OUTCOMES["$tool_id"]="${tool_id} | ${method} | FAILED: ${reason}"
+    warn "${tool_id} (${method}): ${reason}"
+}
+
+assess_installed_tool() {
+    local tool_id="$1" minimum_version="${2:-}" executable="${3:-}"
+    local -a args=(/usr/bin/python3 -m supabash.installer_checks "$TOOL_SPEC_MANIFEST" "$tool_id")
+    [ -z "$minimum_version" ] || args+=(--minimum-version "$minimum_version")
+    [ -z "$executable" ] || args+=(--executable "$executable")
+    run_invoking_user_command env -u PYTHONHOME PYTHONPATH="${SCRIPT_DIR}/src" "${args[@]}"
+}
+
+verify_installed_tool() {
+    local tool_id="$1" method="$2" minimum_version="${3:-}" executable="${4:-}"
+    local assessment detected path reason
+    if assessment="$(assess_installed_tool "$tool_id" "$minimum_version" "$executable")"; then
+        detected="$(jq -r '.detected_version // "unversioned"' <<<"$assessment")"
+        path="$(jq -r '.path' <<<"$assessment")"
+        INSTALL_OUTCOMES["$tool_id"]="${tool_id} | ${method} | healthy ${detected} | ${path}"
+        unset 'INSTALL_FAILURES[$tool_id]'
+        success "${tool_id} (${method}): verified ${detected} at ${path}."
+        return 0
+    fi
+    reason="$(jq -r '.message // "verification failed"' <<<"$assessment" 2>/dev/null || printf 'verification failed')"
+    detected="$(jq -r '.detected_version // "unknown"' <<<"$assessment" 2>/dev/null || printf unknown)"
+    record_install_failure "$tool_id" "$method" "${reason} (detected version: ${detected})"
+    return 1
+}
+
+print_install_summary() {
+    local tool_id
+    info "Tool installation summary (attempted installs):"
+    while IFS= read -r tool_id; do
+        [ -z "$tool_id" ] || printf '  %s\n' "${INSTALL_OUTCOMES[$tool_id]}"
+    done < <(printf '%s\n' "${!INSTALL_OUTCOMES[@]}" | sort)
 }
 
 should_retain_existing_tool() {
@@ -431,65 +653,108 @@ load_tool_versions() {
 }
 
 install_browser_use() {
-    local browser_user browser_path pipx_python=""
+    local browser_path browser_log
     validate_tool_spec_manifest || return 1
-    browser_user="$(invoking_user)"
     browser_path="$(resolve_invoking_user_command browser-use browser_use || true)"
     if should_retain_existing_tool browser_use "$browser_path" browser-use 1; then
         return 0
     fi
 
-    info "Installing/repairing browser-use ${BROWSER_USE_VERSION} for ${browser_user}..."
-    $SUDO apt-get install -y python3-pip python3-venv python3-dev pipx || true
-    if ensure_managed_python_312; then
-        pipx_python="--python '$MANAGED_PYTHON_312'"
+    if ! install_isolated_python_tool browser_use browser-use "browser-use==${BROWSER_USE_VERSION}" "$BROWSER_USE_VERSION"; then
+        return 1
+    fi
+    browser_path="$(resolve_invoking_user_command browser-use browser_use)" || return 1
+    info "Installing browser-use runtime assets (this may take a while)..."
+    browser_log="$(mktemp "${TMPDIR:-/tmp}/supabash-browser-use.XXXXXX.log")"
+    if run_invoking_user_command "$browser_path" install >"$browser_log" 2>&1; then
+        rm -f "$browser_log"
+        success "browser-use runtime asset installation completed."
     else
-        warn "Could not provision Python 3.12; browser-use installation may be incompatible with the distro Python."
+        record_install_failure browser_use pipx "CLI healthy, but browser assets failed; see ${browser_log}; run browser-use install"
+        return 1
     fi
-    if ensure_invoking_user_pipx; then
-        if run_as_invoking_user_shell "pipx install --force ${pipx_python} 'browser-use==${BROWSER_USE_VERSION}'"; then
-            success "browser-use installed via pipx."
-        else
-            warn "pipx install failed. Trying an invoking-user pip fallback..."
-            run_as_invoking_user python3 -m pip install --user "browser-use[cli]==${BROWSER_USE_VERSION}" --break-system-packages || true
-        fi
-    else
-        info "pipx not available for ${browser_user}; trying invoking-user pip..."
-        run_as_invoking_user python3 -m pip install --user "browser-use[cli]==${BROWSER_USE_VERSION}" --break-system-packages || true
-    fi
+}
 
-    # browser-use runtime bootstrap expects uv/uvx.
-    ensure_invoking_user_uv || warn "uv/uvx is unavailable; browser runtime setup may fail."
-
-    # Install browser runtime assets only when installing or repairing the CLI.
-    if invoking_user_has_command browser-use; then
-        info "Installing browser-use runtime assets (this may take a while)..."
-        local browser_log
-        browser_log="$(mktemp "${TMPDIR:-/tmp}/supabash-browser-use.XXXXXX.log")"
-        if ! run_as_invoking_user_shell "browser-use install" >"$browser_log" 2>&1; then
-            warn "browser-use runtime install failed. See ${browser_log}"
-            warn "Run manually: browser-use install"
-        else
-            rm -f "$browser_log"
-        fi
-    elif invoking_user_has_command browser_use; then
-        info "Installing browser_use runtime assets (this may take a while)..."
-        local browser_log
-        browser_log="$(mktemp "${TMPDIR:-/tmp}/supabash-browser-use.XXXXXX.log")"
-        if ! run_as_invoking_user_shell "browser_use install" >"$browser_log" 2>&1; then
-            warn "browser_use runtime install failed. See ${browser_log}"
-            warn "Run manually: browser_use install"
-        else
-            rm -f "$browser_log"
-        fi
+install_wpscan() {
+    local wpscan_path
+    wpscan_path="$(resolve_invoking_user_command wpscan wpscan-docker || true)"
+    if [ "$SUPABASH_WPSCAN_DOCKER" = "1" ]; then
+        install_wpscan_docker
+        return $?
     fi
-
-    if invoking_user_has_command browser-use || invoking_user_has_command browser_use; then
-        success "browser-use CLI available."
-    else
-        warn "browser-use install attempted, but command was not found on PATH."
-        warn "Try: pipx install 'browser-use==${BROWSER_USE_VERSION}' && pipx ensurepath && browser-use install"
+    if should_retain_existing_tool wpscan "$wpscan_path" WPScan; then
+        return 0
     fi
+    # WPScan 4.x cannot run on Ubuntu 24.04's Ruby 3.2. Do not spend time
+    # compiling gems or replacing system Ruby when the minimum is not met.
+    if ! wpscan_native_ruby_supported; then
+        record_install_failure wpscan ruby-gem "Ruby >=3.3 is required; use --wpscan-docker with an accessible Docker daemon, or install a supported Ruby"
+        return 1
+    fi
+    info "Installing WPScan ${WPSCAN_VERSION} via Ruby gem..."
+    $SUDO apt-get install -y ruby-dev build-essential libcurl4-openssl-dev libxml2-dev libxslt1-dev zlib1g-dev libyajl-dev || return 1
+    if ! $SUDO gem install wpscan -v "$WPSCAN_VERSION" --no-document; then
+        record_install_failure wpscan ruby-gem "gem installation failed; an existing executable is not proof of success"
+        return 1
+    fi
+    verify_installed_tool wpscan ruby-gem "$WPSCAN_VERSION"
+}
+
+wpscan_native_ruby_supported() {
+    # Test the same privilege/PATH context used by the subsequent gem install.
+    $SUDO ruby -e 'exit(Gem::Version.new(RUBY_VERSION) >= Gem::Version.new("3.3") ? 0 : 1)' >/dev/null 2>&1
+}
+
+install_wpscan_docker() {
+    local release_version="${WPSCAN_VERSION#v}" image_ref digest tmpdir
+    release_version="${release_version#V}"
+    # Upstream publishes the Git release tag verbatim, including its v prefix.
+    image_ref="wpscanteam/wpscan:v${release_version}"
+    if [ "$SUPABASH_UPGRADE_TOOLS" != "1" ] && [ -x /usr/local/bin/wpscan-docker ] \
+        && assess_installed_tool wpscan "$WPSCAN_VERSION" /usr/local/bin/wpscan-docker >/dev/null; then
+        info "Containerized WPScan is already installed and healthy."
+        update_wpscan_database
+        return $?
+    fi
+    if ! run_invoking_user_command docker info >/dev/null 2>&1; then
+        record_install_failure wpscan docker "Docker must already be installed and accessible to the invoking user; it is not installed automatically"
+        return 1
+    fi
+    if ! run_invoking_user_command docker pull "$image_ref"; then
+        record_install_failure wpscan docker "could not pull ${image_ref}; no latest-tag fallback"
+        return 1
+    fi
+    digest="$(run_invoking_user_command docker image inspect --format '{{json .RepoDigests}}' "$image_ref" | jq -r '.[] | select(startswith("wpscanteam/wpscan@sha256:"))' | head -n 1)"
+    if [[ ! "$digest" =~ ^wpscanteam/wpscan@sha256:[0-9a-f]{64}$ ]]; then
+        record_install_failure wpscan docker "could not pin the downloaded official image digest"
+        return 1
+    fi
+    tmpdir="$(mktemp -d)"
+    printf '#!/bin/sh\nexec /usr/bin/python3 /usr/local/lib/supabash/wpscan_container.py --image %s -- "$@"\n' "$digest" >"$tmpdir/wpscan-docker"
+    if ! $SUDO install -d -m 0755 /usr/local/lib/supabash \
+        || ! $SUDO install -m 0644 "$SCRIPT_DIR/src/supabash/wpscan_container.py" /usr/local/lib/supabash/wpscan_container.py \
+        || ! $SUDO install -m 0755 "$tmpdir/wpscan-docker" /usr/local/bin/wpscan-docker; then
+        rm -rf "$tmpdir"
+        record_install_failure wpscan docker "could not install container launcher"
+        return 1
+    fi
+    rm -rf "$tmpdir"
+    verify_installed_tool wpscan docker "$WPSCAN_VERSION" /usr/local/bin/wpscan-docker || return 1
+    update_wpscan_database
+}
+
+update_wpscan_database() {
+    local update_log
+    # The dedicated bind mount starts empty, hiding the image's baked-in DB.
+    # Initialize it explicitly instead of letting the first scan prompt/fail.
+    update_log="$(mktemp "${TMPDIR:-/tmp}/supabash-wpscan-db.XXXXXX.log")"
+    if ! run_invoking_user_command timeout 300 /usr/local/bin/wpscan-docker --update >"$update_log" 2>&1; then
+        record_install_failure wpscan docker "CLI healthy, but database initialization failed; see ${update_log}; run wpscan-docker --update"
+        return 1
+    fi
+    rm -f "$update_log"
+    INSTALL_OUTCOMES[wpscan-db]="wpscan-db | database update completed"
+    success "WPScan database update completed."
 }
 
 # 1. OS Detection
@@ -705,12 +970,7 @@ install_github_zip_binary() {
 
     $SUDO install -m 0755 "$bin_path" "/usr/local/bin/${name}"
     rm -rf "$tmpdir"
-    if tool_registry_resolve_executable "$name" >/dev/null 2>&1; then
-        success "${name} installed."
-        return 0
-    fi
-    warn "${name} install attempted, but ${name} is still not on PATH."
-    return 1
+    verify_installed_tool "$name" github-release "$version"
 }
 
 install_trivy_release() {
@@ -760,11 +1020,12 @@ install_trivy_release() {
         }
     fi
     rm -rf "$tmpdir"
-    command -v trivy >/dev/null 2>&1
+    verify_installed_tool trivy github-release "$TRIVY_VERSION"
 }
 
 # 2. System Dependencies (APT)
 install_apt_deps() {
+    migrate_trivy_keyring || error "Repair the Trivy APT signing-key setup before continuing."
     info "Updating package lists..."
     $SUDO apt-get update -y
     enable_ubuntu_universe
@@ -831,8 +1092,13 @@ install_external_tools() {
     if command -v nuclei &> /dev/null; then
         if [ "$SUPABASH_UPDATE_NUCLEI_TEMPLATES" = "1" ]; then
             info "Updating Nuclei templates for the invoking user (best-effort)..."
-            run_as_invoking_user_shell "nuclei -update-templates >/dev/null 2>&1" || \
+            if run_as_invoking_user_shell "nuclei -update-templates >/dev/null 2>&1"; then
+                INSTALL_OUTCOMES[nuclei-templates]="nuclei-templates | update completed"
+                success "Nuclei template update completed."
+            else
+                INSTALL_OUTCOMES[nuclei-templates]="nuclei-templates | WARNING: update failed; freshness not verified"
                 warn "Nuclei template update failed; run: nuclei -update-templates"
+            fi
         else
             info "Skipping Nuclei template update (set SUPABASH_UPDATE_NUCLEI_TEMPLATES=1 to enable)."
         fi
@@ -856,28 +1122,11 @@ install_external_tools() {
         install_via_go "katana" "github.com/projectdiscovery/katana/cmd/katana" "$KATANA_VERSION" || true
     fi
 
-    # Install Trivy from its compatibility-tested, checksummed release. Keep the
-    # official APT repository as a fresh-install fallback when GitHub is unavailable.
+    # Install Trivy from its compatibility-tested, checksummed release. Do not
+    # create another package source or silently fall back to an unpinned version.
     if ! install_trivy_release; then
-        warn "Could not install the tested Trivy ${TRIVY_VERSION} release."
+        record_install_failure trivy github-release "could not install/verify tested Trivy ${TRIVY_VERSION}"
     fi
-    if ! command -v trivy &> /dev/null; then
-        info "Installing Trivy..."
-        $SUDO apt-get install -y wget apt-transport-https gnupg lsb-release
-        $SUDO install -m 0755 -d /etc/apt/keyrings
-        if command -v curl &> /dev/null; then
-            curl -fsSL https://aquasecurity.github.io/trivy-repo/deb/public.key | $SUDO gpg --dearmor -o /etc/apt/keyrings/trivy.gpg
-        else
-            wget -qO - https://aquasecurity.github.io/trivy-repo/deb/public.key | $SUDO gpg --dearmor -o /etc/apt/keyrings/trivy.gpg
-        fi
-        $SUDO chmod a+r /etc/apt/keyrings/trivy.gpg
-        echo "deb [signed-by=/etc/apt/keyrings/trivy.gpg] https://aquasecurity.github.io/trivy-repo/deb $(lsb_release -sc) main" | $SUDO tee /etc/apt/sources.list.d/trivy.list >/dev/null
-        $SUDO apt-get update
-        $SUDO apt-get install -y trivy
-        success "Trivy installed."
-    fi
-
-    migrate_trivy_keyring
 
     # Install RustScan (optional fast port scanner)
     local rustscan_path
@@ -990,35 +1239,11 @@ install_external_tools() {
                     fi
                 fi
 
-                if command -v rustscan &> /dev/null; then
-                    success "RustScan installed."
-                else
-                    warn "RustScan install attempted, but rustscan is still not on PATH."
-                fi
+                verify_installed_tool rustscan github-release "$RUSTSCAN_VERSION" || true
             fi
     fi
 
-    # Install WPScan (WordPress scanner) - fallback to gem if not in APT
-    local wpscan_path
-    wpscan_path="$(command -v wpscan 2>/dev/null || true)"
-    if ! should_retain_existing_tool wpscan "$wpscan_path" WPScan; then
-            info "Installing WPScan ${WPSCAN_VERSION} via Ruby gem..."
-            # Install Ruby development packages required for native extensions
-            info "Installing Ruby and build dependencies for WPScan..."
-            $SUDO apt-get install -y ruby ruby-dev build-essential libcurl4-openssl-dev libxml2 libxml2-dev libxslt1-dev zlib1g-dev libyajl-dev || true
-
-            if command -v gem &> /dev/null; then
-                $SUDO gem install wpscan -v "$WPSCAN_VERSION" --no-document || \
-                    warn "Failed to install WPScan via gem. Install manually: sudo gem install wpscan -v ${WPSCAN_VERSION}"
-                if command -v wpscan &> /dev/null; then
-                    success "WPScan installed via gem."
-                else
-                    warn "WPScan gem installed but not found on PATH. Try: sudo gem install wpscan -v ${WPSCAN_VERSION}"
-                fi
-            else
-                warn "Ruby gem not available; cannot install WPScan. Install manually."
-            fi
-    fi
+    install_wpscan || true
 
     # theHarvester 4.x uses pyproject/uv and Python >=3.12. Install it in an
     # isolated, invoking-user tool environment instead of modifying system
@@ -1033,13 +1258,9 @@ install_external_tools() {
         fi
         if ensure_invoking_user_uv && run_as_invoking_user_shell \
             "uv tool install --force --python 3.12 'git+https://github.com/laramies/theHarvester.git@${THEHARVESTER_VERSION}'"; then
-            if run_as_invoking_user_shell "theHarvester -h >/dev/null 2>&1 || theharvester -h >/dev/null 2>&1"; then
-                success "theHarvester installed and passed its health probe."
-            else
-                warn "theHarvester installation completed but its health probe failed."
-            fi
+            verify_installed_tool theharvester uv "$THEHARVESTER_VERSION" || true
         else
-            warn "Failed to install theHarvester with uv."
+            record_install_failure theharvester uv "installation failed"
             warn "Run: uv tool install --force --python 3.12 'git+https://github.com/laramies/theHarvester.git@${THEHARVESTER_VERSION}'"
         fi
     fi
@@ -1048,118 +1269,35 @@ install_external_tools() {
     local netexec_path
     netexec_path="$(resolve_invoking_user_command netexec nxc crackmapexec cme || true)"
     if ! should_retain_existing_tool crackmapexec "$netexec_path" "CrackMapExec/NetExec" 1; then
-        info "Installing CrackMapExec/NetExec..."
         local netexec_ref="$NETEXEC_VERSION"
-        local netexec_python=""
         if [[ "$netexec_ref" != v* ]]; then
             netexec_ref="v${netexec_ref}"
         fi
-        if ensure_managed_python_312; then
-            netexec_python="--python '$MANAGED_PYTHON_312'"
-        fi
-
         # Install system dependencies required by NetExec/CME
         info "Installing system dependencies for NetExec..."
         $SUDO apt-get install -y python3-dev libffi-dev libssl-dev libxml2-dev libxslt1-dev \
             libkrb5-dev krb5-user libpq-dev build-essential pipx || true
 
-        if ensure_invoking_user_pipx; then
-            info "Installing NetExec via pipx (this may take a while)..."
-            local pipx_force=""
-            if [ "$SUPABASH_UPGRADE_TOOLS" = "1" ]; then
-                pipx_force="--force"
-            fi
-            # NetExec is not published on PyPI. Install the compatibility-tested
-            # upstream tag rather than silently tracking the mutable main branch.
-            if run_as_invoking_user_shell \
-                "pipx install ${pipx_force} ${netexec_python} 'git+https://github.com/Pennyw0rth/NetExec.git@${netexec_ref}'"; then
-                success "NetExec ${NETEXEC_VERSION} installed via pipx from GitHub."
-            else
-                warn "pipx install failed. Trying an invoking-user pip fallback..."
-                if run_as_invoking_user python3 -m pip install --user \
-                    "git+https://github.com/Pennyw0rth/NetExec.git@${netexec_ref}" \
-                    --break-system-packages; then
-                    success "NetExec ${NETEXEC_VERSION} installed via pip from GitHub."
-                else
-                    warn "All NetExec installation methods failed."
-                    warn "Run: pipx install 'git+https://github.com/Pennyw0rth/NetExec.git@${netexec_ref}'"
-                fi
-            fi
-        else
-            info "pipx not available, trying invoking-user pip..."
-            if run_as_invoking_user python3 -m pip install --user \
-                "git+https://github.com/Pennyw0rth/NetExec.git@${netexec_ref}" \
-                --break-system-packages; then
-                success "NetExec ${NETEXEC_VERSION} installed via pip from GitHub."
-            else
-                warn "Failed to install NetExec/CrackMapExec via pip."
-                warn "Run: pipx install 'git+https://github.com/Pennyw0rth/NetExec.git@${netexec_ref}'"
-            fi
-        fi
-
-        # Check if installation succeeded
-        if run_as_invoking_user_shell "command -v netexec >/dev/null 2>&1 || command -v nxc >/dev/null 2>&1"; then
-            success "NetExec installed and available."
-        elif run_as_invoking_user_shell "command -v crackmapexec >/dev/null 2>&1 || command -v cme >/dev/null 2>&1"; then
-            success "CrackMapExec installed and available."
-        else
-            warn "CrackMapExec/NetExec not found on PATH after install."
-            warn "Try: pipx install 'git+https://github.com/Pennyw0rth/NetExec.git@${netexec_ref}' && pipx ensurepath"
-        fi
+        install_isolated_python_tool crackmapexec netexec \
+            "git+https://github.com/Pennyw0rth/NetExec.git@${netexec_ref}" "$NETEXEC_VERSION" || true
     fi
 
     # Install ScoutSuite (multi-cloud audit)
-    if ! run_as_invoking_user_shell "command -v scout >/dev/null 2>&1 || command -v ScoutSuite >/dev/null 2>&1"; then
-        info "Installing ScoutSuite..."
-        $SUDO apt-get install -y python3-pip python3-venv python3-dev || true
-        if ensure_invoking_user_pipx; then
-            local pipx_force=""
-            if [ "$SUPABASH_UPGRADE_TOOLS" = "1" ]; then
-                pipx_force="--force"
-            fi
-            run_as_invoking_user_shell "pipx install ${pipx_force} scoutsuite" || \
-                run_as_invoking_user_shell "pipx install ${pipx_force} ScoutSuite" || true
-        else
-            run_as_invoking_user python3 -m pip install --user scoutsuite --break-system-packages 2>/dev/null || \
-                run_as_invoking_user python3 -m pip install --user scoutsuite || true
-        fi
-        if run_as_invoking_user_shell "command -v scout >/dev/null 2>&1 || command -v ScoutSuite >/dev/null 2>&1"; then
-            success "ScoutSuite installed."
-        else
-            warn "ScoutSuite install attempted, but 'scout' is not on PATH. Try: pipx install scoutsuite"
-        fi
-    else
-        info "ScoutSuite is already installed."
+    local scout_path
+    scout_path="$(resolve_invoking_user_command scout ScoutSuite || true)"
+    if ! should_retain_existing_tool scoutsuite "$scout_path" ScoutSuite 1; then
+        install_isolated_python_tool scoutsuite scoutsuite scoutsuite || true
     fi
 
     # Install Prowler (AWS audits)
     local prowler_path
     prowler_path="$(resolve_invoking_user_command prowler || true)"
     if ! should_retain_existing_tool prowler "$prowler_path" Prowler 1; then
-        info "Installing Prowler..."
-        $SUDO apt-get install -y python3-pip python3-venv python3-dev || true
-        if ensure_invoking_user_pipx; then
-            local pipx_force="" prowler_python=""
-            if [ "$SUPABASH_UPGRADE_TOOLS" = "1" ]; then
-                pipx_force="--force"
-            fi
-            if ensure_managed_python_312; then
-                prowler_python="--python '$MANAGED_PYTHON_312'"
-            fi
-            run_as_invoking_user_shell "pipx install ${pipx_force} ${prowler_python} 'prowler==${PROWLER_VERSION}'" || true
-        else
-            run_as_invoking_user python3 -m pip install --user "prowler==${PROWLER_VERSION}" --break-system-packages 2>/dev/null || \
-                run_as_invoking_user python3 -m pip install --user "prowler==${PROWLER_VERSION}" || true
-        fi
-        if invoking_user_has_command prowler; then
-            success "Prowler installed."
-        else
-            warn "Prowler install attempted, but 'prowler' is not on PATH. Try: pipx install prowler"
-        fi
+        install_isolated_python_tool prowler prowler "prowler==${PROWLER_VERSION}" "$PROWLER_VERSION" || true
     fi
 
     # Install browser-use CLI (browser-driven authenticated checks in agentic mode).
-    install_browser_use
+    install_browser_use || true
 
     # Install enum4linux-ng (optional SMB enumeration helper)
     local enum4linux_path
@@ -1196,8 +1334,10 @@ install_external_tools() {
         fi
 
         if [ -n "$script_url" ]; then
+            # The dependencies above are APT packages, so use APT's interpreter.
+            sed -i '1c\#!/usr/bin/python3' "${tmpdir}/enum4linux-ng.py"
             $SUDO install -m 0755 "${tmpdir}/enum4linux-ng.py" /usr/local/bin/enum4linux-ng
-            success "enum4linux-ng installed."
+            verify_installed_tool enum4linux_ng github-script "$ENUM4LINUX_NG_VERSION" || true
         else
             warn "Failed to download enum4linux-ng script. Install manually: https://github.com/${ENUM4LINUX_NG_REPO}"
         fi
@@ -1282,94 +1422,21 @@ install_optional_pdf_export() {
 }
 
 verify_required_tool_health() {
-    local failures=() tool_id resolved candidate timeout_seconds return_code log_file allowed
-    local recommended_version detected_version lowest_version
-    local -a candidates probe_argv success_codes
+    local failures=() tool_id assessment detected recommended reason
     validate_tool_spec_manifest || return 1
-
     while IFS= read -r tool_id; do
-        resolved=""
-        mapfile -t candidates < <(
-            jq -r --arg id "$tool_id" '.tools[] | select(.id == $id) | .executables[0].candidates[]' -- "$TOOL_SPEC_MANIFEST"
-        )
-        for candidate in "${candidates[@]}"; do
-            if command -v "$candidate" >/dev/null 2>&1; then
-                resolved="$(command -v "$candidate")"
-                break
-            fi
-        done
-        if [ -z "$resolved" ]; then
-            warn "Required tool ${tool_id} is missing."
+        if ! assessment="$(assess_installed_tool "$tool_id")"; then
             failures+=("$tool_id")
-            continue
-        fi
-
-        mapfile -t probe_argv < <(
-            jq -r --arg id "$tool_id" '.tools[] | select(.id == $id) | .executables[0].health_probe.argv[]' -- "$TOOL_SPEC_MANIFEST"
-        )
-        for index in "${!probe_argv[@]}"; do
-            if [ "${probe_argv[$index]}" = "{executable}" ]; then
-                probe_argv[$index]="$resolved"
-            fi
-        done
-        mapfile -t success_codes < <(
-            jq -r --arg id "$tool_id" '.tools[] | select(.id == $id) | .executables[0].health_probe.success_exit_codes[]' -- "$TOOL_SPEC_MANIFEST"
-        )
-        timeout_seconds="$(
-            jq -r --arg id "$tool_id" '.tools[] | select(.id == $id) | .executables[0].health_probe.timeout_seconds' -- "$TOOL_SPEC_MANIFEST"
-        )"
-        log_file="$(mktemp "${TMPDIR:-/tmp}/supabash-health-${tool_id}.XXXXXX.log")"
-        if timeout "$timeout_seconds" "${probe_argv[@]}" >"$log_file" 2>&1; then
-            return_code=0
-        else
-            return_code=$?
-        fi
-        allowed=0
-        for code in "${success_codes[@]}"; do
-            if [ "$return_code" = "$code" ]; then
-                allowed=1
-                break
-            fi
-        done
-        if [ "$allowed" != "1" ] || grep -Eqi \
-            'traceback \(most recent call last\)|modulenotfounderror:|importerror:|error while loading shared libraries|cannot open shared object file|command not found' \
-            "$log_file"; then
-            warn "Required tool ${tool_id} failed its safe startup probe (exit ${return_code})."
-            failures+=("$tool_id")
-        else
-            recommended_version="$(
-                jq -r --arg id "$tool_id" \
-                    '.tools[] | select(.id == $id) | .recommended_version // empty' \
-                    -- "$TOOL_SPEC_MANIFEST"
-            )"
-            if [ -n "$recommended_version" ]; then
-                detected_version="$(
-                    grep -Eo '[vV]?[0-9]+([.][0-9]+)+' "$log_file" \
-                        | head -n 1 \
-                        | sed -E 's/^[vV]//'
-                )"
-                recommended_version="${recommended_version#v}"
-                recommended_version="${recommended_version#V}"
-                if [ -z "$detected_version" ]; then
-                    warn "Required tool ${tool_id} passed startup but its version could not be verified."
-                    failures+=("$tool_id")
-                else
-                    lowest_version="$(
-                        printf '%s\n%s\n' "$detected_version" "$recommended_version" \
-                            | sort -V \
-                            | head -n 1
-                    )"
-                    if [ "$lowest_version" != "$recommended_version" ]; then
-                        warn "Required tool ${tool_id} ${detected_version} is older than the tested baseline ${recommended_version}."
-                        warn "Rerun with ./install.sh --upgrade-tools to update versioned tools."
-                        failures+=("$tool_id")
-                    fi
-                fi
+            reason="$(jq -r '.message // "verification failed"' <<<"$assessment" 2>/dev/null || printf 'verification failed')"
+            detected="$(jq -r '.detected_version // ""' <<<"$assessment" 2>/dev/null || true)"
+            recommended="$(jq -r '.recommended_version // ""' <<<"$assessment" 2>/dev/null || true)"
+            if [ -n "$detected" ] && [ -n "$recommended" ] && [ "$reason" = "version is outdated or could not be verified" ]; then
+                warn "Required tool ${tool_id} ${detected} is older than the tested baseline ${recommended}."
+            else
+                warn "Required tool ${tool_id}: ${reason}."
             fi
         fi
-        rm -f "$log_file"
     done < <(jq -r '.tools[] | select(.doctor_required == true) | .id' -- "$TOOL_SPEC_MANIFEST")
-
     if [ "${#failures[@]}" -gt 0 ]; then
         warn "Required tool verification failed: ${failures[*]}"
         return 1
@@ -1449,21 +1516,24 @@ EOF
 # Main Execution
 usage() {
     cat <<'EOF'
-Usage: ./install.sh [--upgrade-tools] [--yes]
+Usage: ./install.sh [--upgrade-tools] [--wpscan-docker] [--yes]
 
   --upgrade-tools  Reinstall/update versioned third-party tools to ToolSpec baselines.
+  --wpscan-docker  Install optional WPScan using a pinned official Docker image.
+                   Requires Docker already accessible to your user.
   --yes            Accept the system-modification confirmation.
   -h, --help       Show this help.
 
 Environment equivalents:
   SUPABASH_UPGRADE_TOOLS=1
+  SUPABASH_WPSCAN_DOCKER=1
   SUPABASH_UPDATE_NUCLEI_TEMPLATES=0
   SUPABASH_PDF_EXPORT=1
 EOF
 }
 
 main() {
-    local assume_yes=0
+    local assume_yes=0 required_ok=1 upgrades_ok=1
     while [ "$#" -gt 0 ]; do
         case "$1" in
             --upgrade-tools)
@@ -1471,6 +1541,9 @@ main() {
                 ;;
             --yes)
                 assume_yes=1
+                ;;
+            --wpscan-docker)
+                SUPABASH_WPSCAN_DOCKER=1
                 ;;
             -h|--help)
                 usage
@@ -1509,9 +1582,22 @@ main() {
     # Codex authentication is user-owned and must never be automated by this installer.
     check_codex_setup
     install_optional_pdf_export
-    verify_required_tool_health || error "Installation finished with missing or broken required tools."
-    verify_versioned_tool_upgrades || error "One or more requested tool upgrades failed verification."
+    verify_required_tool_health || required_ok=0
+    verify_versioned_tool_upgrades || upgrades_ok=0
     setup_symlink
+    print_install_summary
+    if [ "$required_ok" != "1" ]; then
+        error "Supabash setup finished, but required tool checks failed. Review the summary above."
+    fi
+    if [ "$upgrades_ok" != "1" ] || { [ "$SUPABASH_UPGRADE_TOOLS" = "1" ] && [ "${#INSTALL_FAILURES[@]}" -gt 0 ]; }; then
+        error "Core tools are healthy; one or more requested optional installs/upgrades failed. Review the summary above."
+    fi
+    if [ "$SUPABASH_WPSCAN_DOCKER" = "1" ] && [ -n "${INSTALL_FAILURES[wpscan]:-}" ]; then
+        error "Core tools are healthy; the explicitly requested WPScan Docker installation failed."
+    fi
+    if [ "${#INSTALL_FAILURES[@]}" -gt 0 ]; then
+        warn "Core tools are healthy; ${#INSTALL_FAILURES[@]} optional installation(s) need attention."
+    fi
     
     echo
     echo -e "${GREEN}Installation Complete!${RESET}"

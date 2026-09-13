@@ -479,7 +479,7 @@ def test_required_tool_health_gate_rejects_outdated_tested_version(tmp_path: Pat
         recommended_version="2.0.0",
     )
     result = _bash(
-        f"source {INSTALLER!s}; verify_required_tool_health",
+        f'source {INSTALLER!s}; run_invoking_user_command() {{ "$@"; }}; verify_required_tool_health',
         env={
             "TOOL_SPEC_MANIFEST": str(manifest),
             "PATH": f"{tmp_path}:{os.environ.get('PATH', '')}",
@@ -583,3 +583,290 @@ fi
     )
 
     assert result.returncode == 0, result.stderr
+
+
+@pytest.mark.parametrize(
+    ("output", "exit_code", "expected_ok"),
+    [("tool 2.0.0", 0, True), ("tool 1.0.0", 0, False),
+     ("ModuleNotFoundError: broken", 0, False), ("tool 2.0.0", 1, False),
+     ("tool without a version", 0, False)],
+)
+def test_post_install_verification_requires_health_and_version(
+    tmp_path: Path, output: str, exit_code: int, expected_ok: bool,
+) -> None:
+    executable = tmp_path / "tool"
+    executable.write_text(f"#!/bin/sh\nprintf '%s\\n' '{output}'\nexit {exit_code}\n", encoding="utf-8")
+    executable.chmod(0o755)
+    manifest = tmp_path / "tools.json"
+    _write_installer_manifest(manifest, tool_id="tool", executable="tool", recommended_version="2.0.0")
+    result = _bash(
+        f"""source {INSTALLER!s}
+run_invoking_user_command() {{ "$@"; }}
+verify_installed_tool tool test 2.0.0 "$TEST_EXECUTABLE"
+""",
+        env={"TOOL_SPEC_MANIFEST": str(manifest), "TEST_EXECUTABLE": str(executable)},
+    )
+    assert (result.returncode == 0) == expected_ok, result.stdout + result.stderr
+    assert ("[SUCCESS]" in result.stdout) == expected_ok
+
+
+def test_assessment_verifies_exact_new_executable_not_healthy_alternative(tmp_path: Path) -> None:
+    from supabash.installer_checks import assess_tool
+
+    stale = tmp_path / "stale"
+    stale.write_text("#!/bin/sh\necho tool 1.0.0\n", encoding="utf-8")
+    stale.chmod(0o755)
+    manifest = tmp_path / "tools.json"
+    _write_installer_manifest(manifest, tool_id="tool", executable="tool", recommended_version="2.0.0")
+    result = assess_tool(manifest, "tool", str(stale))
+    assert not result["ok"]
+    assert result["detected_version"] == "1.0.0"
+    assert result["path"] == str(stale)
+
+
+def test_assessment_uses_isolated_distribution_metadata(tmp_path: Path) -> None:
+    from supabash.installer_checks import assess_tool
+
+    import sys
+    executable = tmp_path / "python-cli"
+    executable.write_text(f"#!{sys.executable}\nprint('help without version')\n", encoding="utf-8")
+    executable.chmod(0o755)
+    manifest = tmp_path / "tools.json"
+    _write_installer_manifest(manifest, tool_id="tool", executable="tool", recommended_version="1.0.0")
+    payload = json.loads(manifest.read_text(encoding="utf-8"))
+    payload["tools"][0]["executables"][0]["python_distribution"] = "pytest"
+    payload["tools"][0]["executables"][0]["version_commands"] = []
+    manifest.write_text(json.dumps(payload), encoding="utf-8")
+    result = assess_tool(manifest, "tool", str(executable))
+    assert result["ok"]
+    assert result["detected_version"] == pytest.__version__
+
+
+@pytest.mark.parametrize("source", [
+    "deb https://aquasecurity.github.io/trivy-repo/deb noble main\n",
+    "deb [signed-by=/etc/apt/trusted.gpg] https://aquasecurity.github.io/trivy-repo/deb noble main\n",
+    "deb [signed-by=/etc/apt/keyrings/trivy.gpg] https://aquasecurity.github.io/trivy-repo/deb noble main\n",
+    "deb [signed-by=/usr/share/keyrings/trivy.gpg] https://get.trivy.dev/deb generic main\n",
+])
+def test_trivy_key_migration_handles_legacy_and_rotated_keys_idempotently(tmp_path: Path, source: str) -> None:
+    source_file = tmp_path / "trivy.list"
+    key_file = tmp_path / "keyrings" / "trivy.gpg"
+    source_file.write_text(source, encoding="utf-8")
+    script = f"""source {INSTALLER!s}
+SUDO=""
+download_url_to_tmp() {{
+  test "$1" = https://get.trivy.dev/deb/public.key || return 1
+  printf 'new-key' > "$2/$3"
+}}
+gpg() {{
+  if [ "$2" = --show-keys ]; then test -s "$3"; return; fi
+  cp "$6" "$5"
+}}
+migrate_trivy_keyring
+migrate_trivy_keyring
+"""
+    result = _bash(script, env={"TRIVY_APT_LIST": str(source_file), "TRIVY_APT_KEY": str(key_file)})
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert source_file.read_text() == f"deb [signed-by={key_file}] https://get.trivy.dev/deb generic main\n"
+    assert key_file.read_text() == "new-key"
+    assert key_file.stat().st_mode & 0o777 == 0o644
+    assert len(list(tmp_path.glob("trivy.list.*"))) == 0
+
+
+@pytest.mark.parametrize("failure", ["download", "validation"])
+def test_trivy_key_migration_preserves_configuration_on_failure(tmp_path: Path, failure: str) -> None:
+    source = "deb https://aquasecurity.github.io/trivy-repo/deb noble main\n"
+    source_file, key_file = tmp_path / "trivy.list", tmp_path / "trivy.gpg"
+    source_file.write_text(source)
+    key_file.write_text("old-key")
+    result = _bash(f"""source {INSTALLER!s}
+SUDO=""
+download_url_to_tmp() {{
+  [ "$FAILURE" != download ] || return 22
+  printf invalid > "$2/$3"
+}}
+gpg() {{ return 1; }}
+migrate_trivy_keyring
+""", env={"TRIVY_APT_LIST": str(source_file), "TRIVY_APT_KEY": str(key_file), "FAILURE": failure})
+    assert result.returncode != 0
+    assert source_file.read_text() == source
+    assert key_file.read_text() == "old-key"
+
+
+def test_trivy_migration_does_not_create_or_overwrite_unrelated_sources(tmp_path: Path) -> None:
+    source_file = tmp_path / "trivy.list"
+    script = f"""source {INSTALLER!s}
+download_url_to_tmp() {{ exit 91; }}
+migrate_trivy_keyring
+"""
+    result = _bash(script, env={"TRIVY_APT_LIST": str(source_file)})
+    assert result.returncode == 0
+    assert not source_file.exists()
+    source = "deb https://example.test/packages stable main\n"
+    source_file.write_text(source)
+    result = _bash(script, env={"TRIVY_APT_LIST": str(source_file)})
+    assert result.returncode == 0
+    assert source_file.read_text() == source
+
+
+def test_trivy_migration_runs_before_first_apt_update() -> None:
+    installer = INSTALLER.read_text()
+    apt_function = installer.split("install_apt_deps() {", 1)[1].split("# 3.", 1)[0]
+    assert apt_function.index("migrate_trivy_keyring") < apt_function.index("apt-get update")
+    assert "trusted=yes" not in installer
+    assert "--allow-unauthenticated" not in installer
+
+
+def test_wpscan_unsupported_ruby_never_attempts_gem_install() -> None:
+    result = _bash(f"""source {INSTALLER!s}
+SUPABASH_UPGRADE_TOOLS=1
+resolve_invoking_user_command() {{ printf /old/wpscan; }}
+run_invoking_user_command() {{ return 1; }}
+wpscan_native_ruby_supported() {{ return 1; }}
+gem() {{ exit 95; }}
+install_wpscan
+""")
+    assert result.returncode == 1
+    assert "Ruby >=3.3 is required" in result.stdout
+    assert "--wpscan-docker" in result.stdout
+    assert "[SUCCESS]" not in result.stdout
+
+
+def test_wpscan_docker_requires_explicit_opt_in_and_accessible_daemon() -> None:
+    result = _bash(f"""source {INSTALLER!s}
+SUPABASH_WPSCAN_DOCKER=1
+SUPABASH_UPGRADE_TOOLS=1
+run_invoking_user_command() {{ return 1; }}
+resolve_invoking_user_command() {{ return 1; }}
+install_wpscan
+""")
+    assert result.returncode == 1
+    assert "Docker must already be installed" in result.stdout
+    assert "[SUCCESS]" not in result.stdout
+
+
+def test_installer_has_no_nonisolated_user_pip_fallbacks() -> None:
+    installer = INSTALLER.read_text()
+    assert "--break-system-packages" not in installer
+    assert "-m pip install --user" not in installer
+
+
+@pytest.mark.parametrize("update_code", [0, 1])
+def test_wpscan_database_initialization_is_reported_separately(update_code: int) -> None:
+    result = _bash(f"""source {INSTALLER!s}
+run_invoking_user_command() {{ return {update_code}; }}
+update_wpscan_database
+""")
+    assert (result.returncode == 0) == (update_code == 0)
+    assert ("[SUCCESS]" in result.stdout) == (update_code == 0)
+    if update_code:
+        assert "database initialization failed" in result.stdout
+
+
+def test_wpscan_existing_stale_binary_cannot_hide_failed_gem_install() -> None:
+    result = _bash(f"""source {INSTALLER!s}
+SUDO=""
+SUPABASH_UPGRADE_TOOLS=1
+resolve_invoking_user_command() {{ printf /old/wpscan; }}
+wpscan_native_ruby_supported() {{ return 0; }}
+apt-get() {{ return 0; }}
+gem() {{ return 1; }}
+verify_installed_tool() {{ echo SHOULD-NOT-VERIFY; return 0; }}
+install_wpscan
+""")
+    assert result.returncode == 1
+    assert "gem installation failed" in result.stdout
+    assert "SHOULD-NOT-VERIFY" not in result.stdout
+    assert "[SUCCESS]" not in result.stdout
+
+
+@pytest.mark.parametrize("source", [
+    "deb https://example.test/repo stable main # https://get.trivy.dev/deb\n",
+    "deb https://getXtrivyYdev/deb generic main\n",
+    "deb https://get.trivy.dev.evil.test/deb generic main\n",
+    "# deb https://get.trivy.dev/deb generic main\n",
+])
+def test_trivy_source_matching_ignores_comments_and_lookalike_hosts(tmp_path: Path, source: str) -> None:
+    source_file = tmp_path / "trivy.list"
+    source_file.write_text(source)
+    result = _bash(f"""source {INSTALLER!s}
+download_url_to_tmp() {{ exit 93; }}
+migrate_trivy_keyring
+""", env={"TRIVY_APT_LIST": str(source_file)})
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert source_file.read_text() == source
+
+
+def test_trivy_mixed_source_is_not_replaced(tmp_path: Path) -> None:
+    source = "deb https://get.trivy.dev/deb generic main\ndeb https://example.test/repo stable main\n"
+    source_file = tmp_path / "trivy.list"
+    source_file.write_text(source)
+    result = _bash(f"""source {INSTALLER!s}
+download_url_to_tmp() {{ exit 93; }}
+migrate_trivy_keyring
+""", env={"TRIVY_APT_LIST": str(source_file)})
+    assert result.returncode == 1
+    assert source_file.read_text() == source
+
+
+@pytest.mark.parametrize("kind,owned", [("own-script", True), ("other-script", False), ("own-link", True), ("other-link", False), ("fifo", False)])
+def test_python_launcher_backup_checks_package_provenance(tmp_path: Path, kind: str, owned: bool) -> None:
+    environment = tmp_path / "pipx" / "browser-use"
+    environment.mkdir(parents=True)
+    launcher = tmp_path / "browser-use"
+    if kind == "own-script":
+        launcher.write_text("#!/usr/bin/python3\nfrom browser_use.cli import main\n")
+    elif kind == "other-script":
+        launcher.write_text("#!/usr/bin/python3\nfrom unrelated_app import main\n")
+    elif kind == "own-link":
+        launcher.symlink_to(environment / "bin" / "browser-use")
+    elif kind == "other-link":
+        launcher.symlink_to(tmp_path / "another-environment" / "browser-use")
+    else:
+        os.mkfifo(launcher)
+    result = _bash(f"""source {INSTALLER!s}
+run_invoking_user_command() {{ "$@"; }}
+python_tool_owns_launcher "$TEST_LAUNCHER" "$TEST_ENV" browser-use
+""", env={"TEST_LAUNCHER": str(launcher), "TEST_ENV": str(environment)})
+    assert (result.returncode == 0) == owned, result.stdout + result.stderr
+
+
+@pytest.mark.parametrize("valid_digest", [True, False])
+def test_wpscan_docker_installer_pins_image_and_bootstraps_database(tmp_path: Path, valid_digest: bool) -> None:
+    digest = "wpscanteam/wpscan@sha256:" + "a" * 64 if valid_digest else "wpscanteam/wpscan:latest"
+    call_log = tmp_path / "calls"
+    shim = tmp_path / "captured-shim"
+    result = _bash(f"""source {INSTALLER!s}
+SUPABASH_UPGRADE_TOOLS=1
+WPSCAN_VERSION=4.1.0
+SUDO=mock_system_install
+mock_system_install() {{
+  printf '%s\\n' "$*" >> "$CALL_LOG"
+  if [ "$1" = install ] && [ "$2" = -m ] && [ "$3" = 0755 ]; then
+    cp "$4" "$CAPTURED_SHIM"
+  fi
+}}
+run_invoking_user_command() {{
+  printf '%s\\n' "$*" >> "$CALL_LOG"
+  case "$1 $2" in
+    "docker info"|"docker pull") return 0 ;;
+    "docker image") printf '["%s"]\\n' "$DIGEST" ;;
+    "timeout 300") return 0 ;;
+    *) return 97 ;;
+  esac
+}}
+verify_installed_tool() {{ printf 'verified %s\\n' "$*" >> "$CALL_LOG"; }}
+install_wpscan_docker
+""", env={"CALL_LOG": str(call_log), "CAPTURED_SHIM": str(shim), "DIGEST": digest, "TMPDIR": str(tmp_path)})
+    calls = call_log.read_text()
+    assert "docker pull wpscanteam/wpscan:v4.1.0" in calls
+    assert (result.returncode == 0) == valid_digest, result.stdout + result.stderr
+    if valid_digest:
+        assert f"--image {digest} --" in shim.read_text()
+        assert '"$@"' in shim.read_text()
+        assert "verified wpscan docker 4.1.0 /usr/local/bin/wpscan-docker" in calls
+        assert "timeout 300 /usr/local/bin/wpscan-docker --update" in calls
+    else:
+        assert not shim.exists()
+        assert "verified" not in calls
+        assert "install -" not in calls
