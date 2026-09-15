@@ -17,7 +17,7 @@ def _has_bin(name: str) -> bool:
 
 
 def _nuclei_rate_limit() -> int:
-    raw = os.getenv("SUPABASH_NUCLEI_RATE", "100000")
+    raw = os.getenv("SUPABASH_NUCLEI_RATE", "20")
     try:
         rate = int(raw)
     except Exception:

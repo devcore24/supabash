@@ -1,29 +1,29 @@
 services:
   juiceshop:
-    image: bkimminich/juice-shop:latest
+    image: bkimminich/juice-shop@sha256:e68bd19091f952a0cdf75c5ca318d92e7a06b350ab5a88446f2bf62daf2e88c9
     ports:
-      - "3002:3000"
+      - "127.0.0.1:3002:3000"
     environment:
       - NODE_ENV=production
 
   dvwa:
-    image: vulnerables/web-dvwa:latest
+    image: vulnerables/web-dvwa@sha256:dae203fe11646a86937bf04db0079adef295f426da68a92b40e3b181f337daa7
     ports:
-      - "3001:80"
+      - "127.0.0.1:3001:80"
 
   supabase-mock:
-    image: nginx:alpine
+    image: nginx@sha256:7d7a15b8a280c661051955f14c2b91fed3e23724ddba18d2f53e8b44e74ab37a
     ports:
-      - "4001:80"
+      - "127.0.0.1:4001:80"
     volumes:
       - ./tests/fixtures/supabase_mock/nginx.conf:/etc/nginx/conf.d/default.conf:ro
       - ./tests/fixtures/supabase_mock:/usr/share/nginx/html:ro
 
   webgoat:
-    image: webgoat/webgoat:latest
+    image: webgoat/webgoat@sha256:3101bd9e7bcfe122d7ef91e690ef3720de36cc4e86b3d06763a1ddf2e2751a4b
     ports:
-      - "${WEBGOAT_HOST_HTTP:-3003}:8080"
-      - "${WEBGOAT_HOST_AUX:-9093}:9090"
+      - "127.0.0.1:${WEBGOAT_HOST_HTTP:-3003}:8080"
+      - "127.0.0.1:${WEBGOAT_HOST_AUX:-9093}:9090"
     environment:
       - TZ=${WEBGOAT_TZ:-UTC}
     healthcheck:

@@ -33,21 +33,27 @@ class TestReportFinalize(unittest.TestCase):
         self.assertTrue(report["recommended_next_actions"])
         self.assertIn("compliance_coverage_matrix", report)
 
-    def test_evidence_references_are_attached_by_tool(self):
+    def test_evidence_references_are_attached_by_producing_result(self):
         report = {
+            "results": [
+                {"result_id": "result-000001", "tool": "nuclei", "success": True},
+                {"result_id": "result-000002", "tool": "readiness_probe", "success": True},
+            ],
             "findings": [
                 {
                     "severity": "HIGH",
                     "title": "Exposure",
                     "tool": "nuclei",
                     "corroborating_tools": ["readiness_probe"],
+                    "source_result_ids": ["result-000001", "result-000002"],
                 }
             ],
             "evidence_pack": {
                 "artifacts": [
-                    {"tool": "nuclei", "status": "success", "path": "evidence/results/001-nuclei.json"},
+                    {"tool": "nuclei", "result_id": "result-000001", "status": "success", "path": "evidence/results/001-nuclei.json"},
                     {
                         "tool": "readiness_probe",
+                        "result_id": "result-000002",
                         "status": "success",
                         "path": "evidence/results/002-readiness.json",
                     },

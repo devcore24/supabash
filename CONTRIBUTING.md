@@ -31,8 +31,11 @@ venv/bin/python -m pytest -q
 ## Code style
 
 - Prefer small, testable functions and predictable return shapes (`{"success": ..., "error": ...}`).
+- Wrappers must return a boolean `success`. Malformed output must fail explicitly; incomplete usable results must signal `coverage_complete: false` or `execution_status: partial`. An empty finding list is not a substitute for reporting execution or parsing failures.
+- Supabash assigns report-local result IDs and finding provenance. Preserve those IDs when reordering/appending results, never infer evidence links by tool name, and do not let scanner/model payloads self-assign verified status. See the [result contract and evidence rules](docs/report-quality.md#execution-status-and-evidence-provenance).
 - Update `README.md` and `TODO.md` when you land meaningful functionality.
 - Add unit tests for new logic; keep tests fast and offline by mocking subprocess/network calls.
+- Keep vulnerable lab images digest-pinned and published ports bound to loopback. Review fixture expectations with image updates and use conservative request rates.
 
 ## Pull request checklist
 

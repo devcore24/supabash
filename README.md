@@ -46,7 +46,7 @@ macOS: manual/experimental setup only, untested.
 
 Supabash has **28 implemented wrappers** covering network discovery, web checks, image vulnerabilities, and selected cloud, credential, OSINT, and wireless workflows. See the [implemented-tool table](#implemented-tools) for triggers and coverage.
 
-An implemented wrapper is not a guarantee that every upstream feature is integrated or that every installation is healthy. Specialist tools remain opt-in; Cloud/Supabase coverage and the Codex planner need additional real-world validation. NetExec has [known installation and finding-interpretation gaps](docs/release-scope.md#known-limitations).
+An implemented wrapper is not a guarantee that every upstream feature is integrated or that every installation is healthy. Specialist tools remain opt-in; Cloud/Supabase coverage and the Codex planner need additional real-world validation. NetExec has [known installation and live-validation gaps](docs/release-scope.md#known-limitations); accepted authentication and administrative access are reported as observations, not automatic vulnerabilities.
 
 The immediate priority is reliable evidence and reports from the existing tools. Additional tools and larger platform ideas are deferred in [TODO.md](TODO.md), not requirements for using Supabash.
 
@@ -196,6 +196,7 @@ SUPABASH_INTEGRATION=1 venv/bin/python -m pytest -q tests/test_integration_supab
 
 - [Audit workflow and Codex planner boundaries](docs/ai-audit-workflow.md)
 - [Report quality and benchmark gates](docs/report-quality.md)
+- [Result-correctness slice: local validation results](docs/report-quality.md#validation-snapshot-result-correctness-and-lab-safety-slice)
 - [System requirements and troubleshooting](docs/system-requirements.md)
 - [Release scope, limitations, and validation requirements](docs/release-scope.md)
 - [Bounded release checklist](TODO.md)
@@ -698,6 +699,7 @@ Fast discovery (rustscan/masscan) → targeted Nmap service detection → httpx 
 - **Compliance context:** Reports capture compliance profile/focus and annotate relevant findings with control references
 - **Traceability:** AI-audit includes replay and LLM reasoning trace sidecars (`-replay.{json,md}`, `-llm-trace.{json,md}`) plus decision-trace highlights in the main report
 - **Report lint:** Every persisted audit emits deterministic `*-lint.json` and `*-lint.md` sidecars covering summary consistency, URL hygiene, cluster state, and evidence references.
+- **Execution and finding provenance:** Reports distinguish completed, partial, failed, and skipped runs. Findings link to their producing report-local result IDs and matching evidence artifacts, not merely the first artifact from the same tool. Scanner-reported findings are not labeled independently verified. See [report quality](docs/report-quality.md#execution-status-and-evidence-provenance).
 - **Secret handling:** Credential-bearing commands, scanner results, logs, LLM-bound JSON, URL query tokens, evidence, and replay traces pass through central redaction; sensitive config/report/trace/state/cache/log files are written atomically with owner-only permissions.
 - **Benchmark gates:** `supabash.benchmark_quality.evaluate_report_quality` provides reusable SOC2/PCI-aware thresholds for regression fixtures.
 - **Export:** Optional HTML/PDF export via WeasyPrint

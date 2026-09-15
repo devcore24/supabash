@@ -12,6 +12,7 @@ The next milestone is a small, reproducibly validated **Beta release**, not a co
 - 28 tool wrappers, plus a shared registry and installer/startup checks for external tools.
 - Allowlisted target handling, rate/action limits, and tool-specific opt-ins.
 - JSON and Markdown reports, optional HTML/PDF, evidence packs, redaction, report lint, and report-level benchmark gates.
+- Report-local execution IDs, explicit completion/partial/failure/skip states, and finding-to-producing-run evidence linkage.
 - An experimental, explicitly selected Codex CLI planner and the existing legacy LLM backend.
 - Local Docker lab targets and opt-in integration tests.
 
@@ -20,13 +21,14 @@ These describe implemented capabilities, not evidence that every tool, target ty
 ## Known limitations
 
 - **Findings still need judgment.** Scanner observations, successful authentication, and references to known exploits are not automatically confirmed vulnerabilities. A clean report is not proof that the target is secure.
-- **NetExec is not ready for unattended client findings.** The latest local install attempt failed while building its `aardwolf` dependency without Rust/Cargo; the installer does not yet provision that prerequisite. Its parser can classify normal authentication output as a host line before reaching credential parsing, and the current report normalizer treats parsed valid credentials as a high-severity finding without establishing that the access is unintended. Keep this optional path outside the advertised baseline until installation and interpretation are regression-tested.
+- **NetExec is not live-validated for unattended client findings.** The latest recorded local install attempt failed while building its `aardwolf` dependency without Rust/Cargo; the installer does not yet provision that prerequisite. Offline regressions now cover host-prefixed authentication, administrative-access markers, and share permissions. Accepted authentication, administrative access, and share enumeration are informational observations with no automatic compliance-gap mapping; other negative execution events leave coverage incomplete. Installation and authorized AD-lab end-to-end validation remain open; keep this optional path outside the validated baseline.
 - **Compliance mappings are preliminary.** Existing ISO references mix legacy Annex A numbering with 2022-style references. Framework/version-specific mapping and a review of what each piece of evidence actually demonstrates remain open. Technical scanning cannot establish organizational controls, legal compliance, or certification.
 - **Integrated coverage is narrower than upstream products.** Prowler's wrapper selects AWS; Trivy exposes image vulnerability scanning, not repository/filesystem, secret, or misconfiguration scanning. ScoutSuite and Supabase checks are partial.
 - **Doctor is a preflight, not a completed assessment.** Startup/version checks do not validate every credential, browser asset, cloud permission, vulnerability database, or live scan. Credential presence may be reported as validation deferred. Review runtime failures and skipped checks separately.
 - **Codex support is experimental.** It requires a standalone WSL/Linux terminal, compatible CLI capabilities and authentication, and the documented instruction-isolation boundaries. A passing local regression suite does not establish compatibility with every future CLI release.
 - **Browser execution is deliberately constrained.** The Python-library path enforces exact allowed origins; native browser-use CLI runs, custom commands, and named sessions are not supported in guarded execution.
 - **Benchmarks are not yet a published performance claim.** Existing report fixtures test report logic. Lab tests and the WebGoat comparator do not establish a verified detection rate, a CTF pass rate, or parity with another agent's benchmark.
+- **Reproducibility is not vulnerability remediation.** Lab images are digest-pinned and published ports bind to IPv4 loopback; the images are intentionally vulnerable fixtures, not production recommendations. Changes apply when containers are recreated. Use an isolated environment and review image updates explicitly.
 - **Platform and operational coverage are limited.** Linux/WSL is the supported setup path; macOS is experimental and untested. No supported multi-tenant hosted service, billing workflow, or service-level agreement is provided.
 
 ## Definition of a finished, bounded release

@@ -59,6 +59,7 @@ from supabash.report_lint import write_report_lint_artifacts
 from supabash.aggressive_caps import apply_aggressive_caps
 from supabash.redaction import redact_command_text, redact_sensitive_data
 from supabash.secure_io import atomic_write_text
+from supabash.result_contract import execution_status, prepare_results
 from supabash.finding_identity import (
     classify_finding_risk_class,
     extract_finding_host_path,
@@ -800,6 +801,7 @@ class AuditOrchestrator:
         if output is None:
             return
         try:
+            prepare_results(agg.get("results") or [])
             report_root = output.parent
             # Bundled layout default is reports/<slug>/<slug>.json.
             # In that case keep evidence directly under reports/<slug>/evidence.
@@ -819,6 +821,8 @@ class AuditOrchestrator:
                 artifact_name = f"{idx:03d}-{tool}.json"
                 artifact_path = results_dir / artifact_name
                 payload = {
+                    "result_id": entry["result_id"],
+                    "execution_status": entry["execution_status"],
                     "tool": entry.get("tool"),
                     "status": "skipped"
                     if entry.get("skipped")
@@ -836,6 +840,10 @@ class AuditOrchestrator:
                 artifacts.append(
                     {
                         "kind": "tool_result",
+                        "result_id": entry["result_id"],
+                        "target": entry.get("target"),
+                        "phase": entry.get("phase"),
+                        "execution_status": entry["execution_status"],
                         "tool": entry.get("tool"),
                         "status": payload["status"],
                         "path": rel_path,
@@ -885,6 +893,10 @@ class AuditOrchestrator:
                             artifacts.append(
                                 {
                                     "kind": "tool_raw_result",
+                                    "result_id": entry["result_id"],
+                                    "target": entry.get("target"),
+                                    "phase": entry.get("phase"),
+                                    "execution_status": entry["execution_status"],
                                     "tool": "prowler",
                                     "status": payload["status"],
                                     "path": raw_rel_path,
@@ -904,7 +916,7 @@ class AuditOrchestrator:
                 "skipped": sum(1 for a in artifacts if a.get("status") == "skipped"),
             }
             manifest = {
-                "version": 2,
+                "version": 3,
                 "generated_at": now,
                 "generated_at_utc": self._fmt_unix_utc(now),
                 "report_file": str(output.name),
@@ -929,6 +941,11 @@ class AuditOrchestrator:
                 # can reference exact evidence files without re-reading manifest.json.
                 "artifacts": [
                     {
+                        "kind": a.get("kind"),
+                        "result_id": a.get("result_id"),
+                        "target": a.get("target"),
+                        "phase": a.get("phase"),
+                        "execution_status": a.get("execution_status"),
                         "tool": a.get("tool"),
                         "status": a.get("status"),
                         "path": a.get("path"),
@@ -1070,10 +1087,15 @@ class AuditOrchestrator:
             return self._skip_disabled(name)
         try:
             result = func()
-            if isinstance(result, dict):
-                result = redact_sensitive_data(result)
-            success = result.get("success", False)
+            if not isinstance(result, dict) or not isinstance(result.get("success"), bool):
+                raise ValueError("Tool wrapper must return an object with a boolean success field")
+            result = redact_sensitive_data(result)
+            success = result["success"]
             entry: Dict[str, Any] = {"tool": name, "success": success, "data": result}
+            entry["execution_status"] = execution_status(entry)
+            if entry["execution_status"] == "failed":
+                success = False
+                entry["success"] = False
             # Auditability: bubble up the executed command (if the tool wrapper provides it).
             if isinstance(result, dict):
                 cmd = result.get("command")
@@ -1088,10 +1110,10 @@ class AuditOrchestrator:
             return entry
         except Exception as e:
             logger.error(f"{name} execution failed: {e}")
-            return {"tool": name, "success": False, "error": str(e)}
+            return {"tool": name, "success": False, "execution_status": "failed", "error": str(e)}
 
     def _skip_tool(self, name: str, reason: str) -> Dict[str, Any]:
-        return {"tool": name, "success": False, "skipped": True, "reason": reason}
+        return {"tool": name, "success": False, "skipped": True, "execution_status": "skipped", "reason": reason}
 
     def _llm_max_chars(self, default: int = 12000) -> int:
         try:
@@ -1463,7 +1485,7 @@ class AuditOrchestrator:
 
     def _suppress_low_signal_duplicate_findings(self, findings: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
         kept: List[Dict[str, Any]] = []
-        seen_nuclei_info: set[str] = set()
+        seen_nuclei_info: Dict[str, Dict[str, Any]] = {}
         for finding in findings or []:
             if not isinstance(finding, dict):
                 continue
@@ -1474,8 +1496,13 @@ class AuditOrchestrator:
                 dedup_key = self._finding_dedup_key(finding)
             if tool == "nuclei" and severity == "INFO" and dedup_key:
                 if dedup_key in seen_nuclei_info:
+                    original = seen_nuclei_info[dedup_key]
+                    sources = original.setdefault("source_result_ids", [])
+                    for identifier in finding.get("source_result_ids") or []:
+                        if identifier not in sources:
+                            sources.append(identifier)
                     continue
-                seen_nuclei_info.add(dedup_key)
+                seen_nuclei_info[dedup_key] = finding
             kept.append(finding)
         return kept
 
@@ -1524,6 +1551,7 @@ class AuditOrchestrator:
 
     def _collect_findings(self, agg: Dict[str, Any]) -> List[Dict[str, Any]]:
         findings: List[Dict[str, Any]] = []
+        prepare_results(agg.get("results") or [])
 
         def redact_secret(value: Any) -> str:
             s = "" if value is None else str(value)
@@ -1539,10 +1567,13 @@ class AuditOrchestrator:
             return s[:2] + "***" + s[-2:]
 
         for entry in agg.get("results", []):
+            if not isinstance(entry, dict):
+                continue
             tool = entry.get("tool")
             data = entry.get("data", {})
-            if entry.get("skipped") or not entry.get("success"):
+            if entry["execution_status"] in {"failed", "skipped"}:
                 continue
+            entry_result_id = entry["result_id"]
             start_idx = len(findings)
             entry_phase = str(entry.get("phase") or "baseline").strip().lower() or "baseline"
             entry_target = str(entry.get("target") or "").strip()
@@ -1817,7 +1848,6 @@ class AuditOrchestrator:
                             continue
                         host = cred.get("host") or cred.get("ip") or ""
                         login = cred.get("username") or cred.get("user") or ""
-                        password = redact_secret(cred.get("password"))
                         domain = cred.get("domain") or ""
                         evidence_parts = []
                         if host:
@@ -1826,12 +1856,15 @@ class AuditOrchestrator:
                             evidence_parts.append(f"domain={domain}")
                         if login:
                             evidence_parts.append(f"login={login}")
-                        evidence_parts.append(f"password={password}")
                         findings.append({
-                            "severity": "HIGH",
-                            "title": "Valid credentials discovered (CME/NetExec)",
+                            "severity": "INFO",
+                            "title": "NetExec authentication accepted",
+                            "target": str(host or entry_target),
                             "evidence": ", ".join(evidence_parts).strip(),
                             "tool": "crackmapexec",
+                            "type": "authentication_observation",
+                            "verification_status": "observation",
+                            "recommendation": "Confirm that the account is intended to access this service. Successful authentication alone is not a vulnerability.",
                         })
                     for finding in (scan_data.get("findings") or [])[:50]:
                         if not isinstance(finding, dict):
@@ -1840,10 +1873,14 @@ class AuditOrchestrator:
                         if not msg:
                             msg = str(finding)
                         findings.append({
-                            "severity": "HIGH",
-                            "title": "Privilege escalation indicator",
+                            "severity": "INFO",
+                            "title": "NetExec administrative access observed" if finding.get("type") == "admin_access" else "NetExec access observation",
+                            "target": str(finding.get("host") or entry_target),
                             "evidence": msg,
                             "tool": "crackmapexec",
+                            "type": "access_observation",
+                            "verification_status": "observation",
+                            "recommendation": "Review the account's intended privileges. An administrative-access marker does not establish privilege escalation or unintended access.",
                         })
                     for share in (scan_data.get("shares") or [])[:50]:
                         if not isinstance(share, dict):
@@ -1864,8 +1901,11 @@ class AuditOrchestrator:
                         findings.append({
                             "severity": "INFO",
                             "title": "SMB share discovered",
+                            "target": host or entry_target,
                             "evidence": ", ".join(parts).strip(),
                             "tool": "crackmapexec",
+                            "type": "share_observation",
+                            "recommendation": "Review share permissions against intended account access; enumeration alone does not establish unauthorized exposure.",
                         })
             # ScoutSuite findings (multi-cloud)
             if tool == "scoutsuite":
@@ -2206,6 +2246,14 @@ class AuditOrchestrator:
                 finding = findings[idx]
                 if not isinstance(finding, dict):
                     continue
+                # Capture the producing execution, not a later tool/target guess.
+                # Do not accept provenance identifiers from scanner/model payloads.
+                finding["source_result_ids"] = [entry_result_id]
+                finding["verification_status"] = (
+                    "observation" if tool == "crackmapexec" and finding.get("type") in {
+                        "authentication_observation", "access_observation", "share_observation"
+                    } else "scanner_reported"
+                )
                 finding.setdefault("phase", entry_phase)
                 if entry_target:
                     finding.setdefault("target", entry_target)
@@ -2336,6 +2384,12 @@ class AuditOrchestrator:
             if not isinstance(finding, dict):
                 continue
             tool = str(finding.get("tool") or "").lower()
+            if tool == "crackmapexec" and finding.get("type") in {
+                "authentication_observation", "access_observation", "share_observation"
+            }:
+                # Authentication, admin rights, and share enumeration alone
+                # establish no gap without intended-access context.
+                continue
             title = str(finding.get("title") or "").strip().lower()
             severity = str(finding.get("severity") or "INFO").strip().upper()
             evidence = str(finding.get("evidence") or "").strip().lower()
@@ -4162,6 +4216,7 @@ class AuditOrchestrator:
             agg.update(sanitized)
 
     def _persist_final_report(self, agg: Dict[str, Any], output: Optional[Path]) -> Dict[str, Any]:
+        agg["execution_summary"] = prepare_results(agg.get("results") or [])
         self._sanitize_report_data(agg)
         if output is not None:
             try:

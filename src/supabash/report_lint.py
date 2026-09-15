@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from collections import Counter
 import hashlib
 import os
 import tempfile
@@ -10,10 +11,11 @@ from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional, Sequence, Set, Tuple
 from urllib.parse import urlparse
 from supabash.report_schema import validate_report
+from supabash.result_contract import execution_status, valid_result_id
 from supabash.redaction import command_contains_unredacted_secret, find_sensitive_data_paths
 
 
-REPORT_LINT_VERSION = 1
+REPORT_LINT_VERSION = 2
 _SEVERITY_RANK = {"INFO": 1, "LOW": 2, "MEDIUM": 3, "HIGH": 4, "CRITICAL": 5}
 _URL_RE = re.compile(r"https?://[^\s<>\"'`]+", flags=re.IGNORECASE)
 _EMBEDDED_AUTHORITY_RE = re.compile(
@@ -368,8 +370,38 @@ def _check_evidence_references(report: Dict[str, Any]) -> List[Dict[str, Any]]:
         return issues
     artifacts = _items(evidence_pack.get("artifacts"))
     known_paths = {str(item.get("path") or "").strip() for item in artifacts if str(item.get("path") or "").strip()}
+    by_path = {str(item.get("path") or "").strip(): item for item in artifacts}
+    if any(count > 1 for path, count in Counter(str(item.get("path") or "").strip() for item in artifacts).items() if path):
+        issues.append(_issue(
+            "ambiguous_artifact_path", "ERROR", "Evidence-pack paths must be unique.", path="evidence_pack.artifacts",
+        ))
+    by_result = {
+        item["result_id"]: item for item in _items(report.get("results"))
+        if valid_result_id(item.get("result_id"))
+    }
+    for index, artifact in enumerate(artifacts):
+        if "result_id" not in artifact:
+            continue  # Backward-compatible manifest without execution IDs.
+        identifier = artifact["result_id"]
+        entry = by_result.get(identifier) if valid_result_id(identifier) else None
+        if entry is None or any(
+            artifact.get(key) != entry.get(key)
+            for key in ("tool", "target", "phase") if key in artifact
+        ) or ("execution_status" in artifact and artifact["execution_status"] != execution_status(entry)):
+            issues.append(_issue(
+                "artifact_source_mismatch", "ERROR",
+                "Artifact provenance does not match its producing result.",
+                path=f"evidence_pack.artifacts[{index}]",
+            ))
     for prefix, values in (("findings", report.get("findings")), ("summary.findings", _summary_findings(report))):
         for index, item in enumerate(_items(values)):
+            raw_sources = item.get("source_result_ids")
+            sources = [value for value in raw_sources if valid_result_id(value)] if isinstance(raw_sources, list) else []
+            linked_sources = set()
+            allowed_tools = {str(item.get("tool") or "").lower()}
+            corroborating = item.get("corroborating_tools")
+            if isinstance(corroborating, list):
+                allowed_tools.update(str(tool).lower() for tool in corroborating)
             for ref in _artifact_references(item):
                 if ref not in known_paths:
                     issues.append(
@@ -381,6 +413,30 @@ def _check_evidence_references(report: Dict[str, Any]) -> List[Dict[str, Any]]:
                             details={"reference": ref},
                         )
                     )
+                elif sources:
+                    artifact = by_path[ref]
+                    identifier = artifact.get("result_id")
+                    entry = by_result.get(identifier) if valid_result_id(identifier) else None
+                    if (
+                        identifier not in sources or entry is None
+                        or execution_status(entry) not in {"completed", "partial"}
+                        or artifact.get("status") != "success"
+                        or artifact.get("execution_status") in ("failed", "skipped")
+                        or str(artifact.get("tool") or "").lower() not in allowed_tools
+                    ):
+                        issues.append(_issue(
+                            "evidence_source_mismatch", "ERROR",
+                            "Finding evidence is not from one of its declared producing runs.",
+                            path=f"{prefix}[{index}]", details={"reference": ref},
+                        ))
+                    else:
+                        linked_sources.add(identifier)
+            if sources and any(identifier not in linked_sources for identifier in sources):
+                issues.append(_issue(
+                    "unresolved_evidence_source", "WARNING",
+                    "At least one producing result has no usable linked evidence artifact.",
+                    path=f"{prefix}[{index}]",
+                ))
     return issues
 
 

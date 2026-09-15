@@ -7,6 +7,7 @@ import re
 import shlex
 from supabash.redaction import redact_command_text
 from supabash.secure_io import atomic_write_text
+from supabash.result_contract import EXECUTION_STATUSES, execution_status, valid_result_id
 
 COMPLIANCE_COVERAGE_ROWS: Dict[str, List[Dict[str, Any]]] = {
     "compliance_pci": [
@@ -577,6 +578,8 @@ def _build_summary_entry(
     corroborating_tools: List[str] = []
     compliance_mapping_items: List[str] = []
     mapping_sources: List[str] = []
+    source_result_ids: List[str] = []
+    evidence_artifacts: List[str] = []
 
     raw_evidence_items = item.get("evidence_items")
     if isinstance(raw_evidence_items, list):
@@ -601,6 +604,17 @@ def _build_summary_entry(
             recommendation_items.append(initial_rec)
 
     for finding in support:
+        # Only supporting normalized findings can supply execution provenance;
+        # never accept model-authored IDs/paths from the summary item itself.
+        sources = finding.get("source_result_ids")
+        if isinstance(sources, list) and sources and all(valid_result_id(value) for value in sources):
+            for identifier in sources:
+                if identifier not in source_result_ids:
+                    source_result_ids.append(identifier)
+            refs = finding.get("evidence_artifacts")
+            for ref in refs if isinstance(refs, list) else []:
+                if isinstance(ref, str) and ref and ref not in evidence_artifacts:
+                    evidence_artifacts.append(ref)
         evidence = str(finding.get("evidence") or "").strip()
         tool = str(finding.get("tool") or "").strip()
         if evidence:
@@ -637,7 +651,7 @@ def _build_summary_entry(
                 if text and text not in compliance_mapping_items:
                     compliance_mapping_items.append(text)
 
-    return {
+    entry = {
         "severity": _norm_summary_severity(severity),
         "title": title,
         "evidence": evidence_items[0] if evidence_items else "",
@@ -648,6 +662,11 @@ def _build_summary_entry(
         "compliance_mapping_items": compliance_mapping_items,
         "mapping_sources": mapping_sources,
     }
+    if source_result_ids:
+        entry["source_result_ids"] = source_result_ids
+    if evidence_artifacts:
+        entry["evidence_artifacts"] = evidence_artifacts
+    return entry
 
 
 def normalize_report_summary(
@@ -772,6 +791,10 @@ def normalize_report_summary(
             match_rank = SUMMARY_SEVERITY_RANK[_norm_summary_severity(match.get("severity"))]
             if match_rank > best_rank:
                 best_rank = match_rank
+        if matches and all(match.get("verification_status") == "observation" for match in matches):
+            # The model cannot turn accepted/expected access into a higher-risk
+            # vulnerability merely by elevating an observation's summary label.
+            best_rank = max(SUMMARY_SEVERITY_RANK[_norm_summary_severity(match.get("severity"))] for match in matches)
         final_sev = SUMMARY_INV_SEVERITY_RANK.get(best_rank, current_sev)
         if final_sev != current_sev:
             meta["severity_reconciliations"].append(
@@ -969,20 +992,24 @@ def _build_tool_status_index(results: Any) -> Dict[str, Dict[str, Any]]:
             tool,
             {
                 "success": 0,
+                "partial": 0,
                 "failed": 0,
                 "skipped": 0,
                 "failed_reasons": [],
                 "skipped_reasons": [],
             },
         )
-        if bool(entry.get("skipped")):
+        status = execution_status(entry)
+        if status == "skipped":
             slot["skipped"] += 1
             reason = str(entry.get("reason") or "").strip()
             if reason:
                 reasons = slot.get("skipped_reasons")
                 if isinstance(reasons, list) and reason not in reasons:
                     reasons.append(reason)
-        elif bool(entry.get("success")):
+        elif status == "partial":
+            slot["partial"] += 1
+        elif status == "completed":
             slot["success"] += 1
         else:
             slot["failed"] += 1
@@ -1004,7 +1031,7 @@ def _build_tool_signal_index(results: Any, findings: Any) -> Dict[str, Dict[str,
             if not tool:
                 continue
             slot = signal.setdefault(tool, {"has_payload": False, "finding_count": 0})
-            if bool(entry.get("success")) and not bool(entry.get("skipped")):
+            if execution_status(entry) in {"completed", "partial"}:
                 data = entry.get("data")
                 if _entry_has_effective_signal(tool, data):
                     slot["has_payload"] = True
@@ -1018,6 +1045,10 @@ def _build_tool_signal_index(results: Any, findings: Any) -> Dict[str, Dict[str,
             slot = signal.setdefault(tool, {"has_payload": False, "finding_count": 0})
             slot["finding_count"] = int(slot.get("finding_count", 0)) + 1
     return signal
+
+
+def _artifact_path_text(value: str) -> str:
+    return value.replace("`", "").replace("\n", " ").replace("\r", " ").replace("<", "&lt;").replace(">", "&gt;")
 
 
 def _sanitize_note_text(value: Any, max_len: int = 72) -> str:
@@ -1068,7 +1099,8 @@ def _coverage_status_details(
             "coverage_basis": "no_mapped_checks",
         }
 
-    successful = [t for t in normalized_tools if idx.get(t, {}).get("success", 0) > 0]
+    successful = [t for t in normalized_tools if idx.get(t, {}).get("success", 0) > 0 or idx.get(t, {}).get("partial", 0) > 0]
+    incomplete = [t for t in normalized_tools if any(idx.get(t, {}).get(key, 0) > 0 for key in ("partial", "failed", "skipped"))]
     evidence_tools = [
         t
         for t in successful
@@ -1092,7 +1124,7 @@ def _coverage_status_details(
         # Treat as inconclusive rather than covered/partial.
         status = "Not Assessed"
         coverage_basis = "inconclusive_signal"
-    elif len(successful) == len(normalized_tools) and len(evidence_tools) == len(successful):
+    elif not incomplete and len(successful) == len(normalized_tools) and len(evidence_tools) == len(successful):
         status = "Covered"
     else:
         status = "Partial"
@@ -1102,6 +1134,9 @@ def _coverage_status_details(
         evidence = f"{evidence}, ..."
 
     notes_parts: List[str] = []
+    if incomplete and successful:
+        notes_parts.append("incomplete execution coverage: " + ", ".join(incomplete))
+        coverage_basis = "incomplete_execution"
     failed_with_reason = _format_tool_reasons(failed_only, idx, "failed_reasons", "failed")
     if failed_with_reason:
         notes_parts.append(failed_with_reason)
@@ -1555,26 +1590,12 @@ def generate_markdown(report: Dict[str, Any]) -> str:
         sf = summary.get("findings", [])
         if isinstance(sf, list):
             summary_findings = [x for x in sf if isinstance(x, dict)]
-    evidence_artifact_index: Dict[str, List[str]] = {}
     evidence_manifest_path = ""
     evidence_pack_for_summary = report.get("evidence_pack")
     if isinstance(evidence_pack_for_summary, dict):
         manifest = evidence_pack_for_summary.get("manifest")
         if isinstance(manifest, str) and manifest.strip():
             evidence_manifest_path = manifest.strip()
-        artifacts = evidence_pack_for_summary.get("artifacts")
-        if isinstance(artifacts, list):
-            for artifact in artifacts:
-                if not isinstance(artifact, dict):
-                    continue
-                tool = str(artifact.get("tool") or "").strip().lower()
-                path = str(artifact.get("path") or "").strip()
-                status = str(artifact.get("status") or "").strip().lower()
-                if not tool or not path or status == "skipped":
-                    continue
-                slot = evidence_artifact_index.setdefault(tool, [])
-                if path not in slot:
-                    slot.append(path)
 
     # Summary
     if summary:
@@ -1708,21 +1729,12 @@ def generate_markdown(report: Dict[str, Any]) -> str:
                         ]
                         if mapping_sources:
                             lines.append(f"  - Mapping Basis: corroborated by {', '.join(sorted(set(mapping_sources)))} findings")
-                    corroborating_tools = [
-                        str(t).strip().lower()
-                        for t in (f.get("corroborating_tools") or [])
-                        if str(t).strip()
-                    ]
-                    artifact_refs: List[str] = []
-                    for tool in corroborating_tools:
-                        for path in evidence_artifact_index.get(tool, [])[:2]:
-                            if path not in artifact_refs:
-                                artifact_refs.append(path)
+                    artifact_refs = [path for path in (f.get("evidence_artifacts") or []) if isinstance(path, str)]
                     if artifact_refs:
-                        refs = ", ".join(f"`{p}`" for p in artifact_refs[:4])
+                        refs = ", ".join(f"`{_artifact_path_text(path)}`" for path in artifact_refs)
                         lines.append(f"  - Evidence Artifacts: {refs}")
                         if evidence_manifest_path:
-                            lines.append(f"  - Manifest Reference: `{evidence_manifest_path}`")
+                            lines.append(f"  - Manifest Reference: `{_artifact_path_text(evidence_manifest_path)}`")
         else:
             lines.append("\n## Summary")
             lines.append(str(summary))
@@ -2491,6 +2503,22 @@ def generate_markdown(report: Dict[str, Any]) -> str:
             evidence = f.get("evidence")
             if isinstance(evidence, str) and evidence.strip():
                 lines.append(f"  - Evidence: {evidence.strip()}")
+            verification = f.get("verification_status")
+            if verification in {"scanner_reported", "observation"}:
+                lines.append(f"  - Verification: {verification.replace('_', ' ')} (not independently validated)")
+            sources = f.get("source_result_ids")
+            if isinstance(sources, list):
+                identifiers = [value for value in sources if valid_result_id(value)]
+                if identifiers:
+                    lines.append("  - Source results: " + ", ".join(f"`{value}`" for value in identifiers))
+            refs = f.get("evidence_artifacts")
+            if isinstance(refs, list):
+                for ref in refs:
+                    if isinstance(ref, str):
+                        safe_ref = _artifact_path_text(ref)
+                        lines.append(f"  - Evidence artifact: `{safe_ref}`")
+            if f.get("evidence_reference_status") in {"partial", "unresolved"}:
+                lines.append("  - Evidence linkage: incomplete; inspect the producing result before relying on this finding.")
             rec = f.get("recommendation")
             if isinstance(rec, str) and rec.strip():
                 lines.append(f"  - Recommendation: {rec.strip()}")
@@ -2540,8 +2568,16 @@ def generate_markdown(report: Dict[str, Any]) -> str:
     # Tools run (table + short notes)
     results = report.get("results", []) or []
     lines.append("\n## Tools Run")
-    lines.append("| Tool | Status | Command |")
-    lines.append("|---|---|---|")
+    execution_counts = dict.fromkeys(EXECUTION_STATUSES, 0)
+    for entry in results:
+        if isinstance(entry, dict):
+            execution_counts[execution_status(entry)] += 1
+    lines.append("")
+    lines.append("Execution summary: " + ", ".join(f"{value} {key}" for key, value in execution_counts.items()) + ".")
+    lines.append("Completed describes execution only, not proof of security or compliance. Partial, failed, and skipped checks leave coverage gaps.")
+    lines.append("")
+    lines.append("| Result | Tool | Status | Command |")
+    lines.append("|---|---|---|---|")
     tool_notes: List[str] = []
     tool_note_counts: Dict[str, int] = {}
     def _add_tool_note(note: str) -> None:
@@ -2556,19 +2592,21 @@ def generate_markdown(report: Dict[str, Any]) -> str:
         if not isinstance(entry, dict):
             continue
         tool = entry.get("tool", "unknown")
-        skipped = bool(entry.get("skipped"))
-        if skipped:
-            status = "skipped"
-        else:
-            success = entry.get("success")
-            status = "success" if success else "failed"
+        status = execution_status(entry)
+        skipped = status == "skipped"
         display_cmd = _display_tool_command(entry)
         cmd_cell = f"`{display_cmd}`" if display_cmd else ""
-        lines.append(f"| {tool} | {status} | {cmd_cell} |")
+        identifier = entry.get("result_id") if valid_result_id(entry.get("result_id")) else "—"
+        lines.append(f"| {identifier} | {tool} | {status} | {cmd_cell} |")
         if skipped and entry.get("reason"):
             _add_tool_note(f"- **{tool}**: SKIPPED - {entry['reason']}")
-        if not skipped and not entry.get("success") and entry.get("error"):
-            _add_tool_note(f"- **{tool}**: FAILED - {entry['error']}")
+        if status == "partial":
+            _add_tool_note(f"- **{tool}**: PARTIAL - some checks were incomplete; inspect the result artifact for details")
+        if status == "failed":
+            data = entry.get("data") if isinstance(entry.get("data"), dict) else {}
+            error = entry.get("error") or data.get("error")
+            if error:
+                _add_tool_note(f"- **{tool}**: FAILED - {error}")
     if tool_notes:
         lines.append("\n### Tool Notes")
         for note in tool_notes:

@@ -237,7 +237,7 @@ class TestReportLint(unittest.TestCase):
     def test_audit_overwrite_uses_pre_lint_object_provenance(self):
         report = {"schema_version": "1.0", "target": "localhost", "findings": [], "results": []}
         snapshot = json.dumps(
-            report,
+            {**report, "execution_summary": {"completed": 0, "partial": 0, "failed": 0, "skipped": 0}},
             sort_keys=True,
             default=str,
             separators=(",", ":"),

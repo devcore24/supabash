@@ -13,6 +13,19 @@ The [release scope and known limitations](docs/release-scope.md) define what is 
 
 These boxes are release acceptance checks, not a list of missing implementations: several building blocks already exist but still need end-to-end validation.
 
+### Completed slice: result correctness and local lab safety
+
+- [x] Reject malformed Trivy output instead of turning it into a successful empty scan.
+- [x] Parse NetExec host-prefixed authentication/admin markers and share permissions; keep accepted access informational rather than automatically HIGH or a compliance gap.
+- [x] Assign report-local result IDs and link findings to the exact producing run, preserving provenance when duplicate observations are suppressed.
+- [x] Expose completed/partial/failed/skipped execution states in reports and reject mismatched evidence references in lint.
+- [x] Pin lab images by digest, bind published ports to loopback, and lower integration-test Nuclei defaults to 20 requests/second.
+- [x] Add offline positive, negative, malformed-output, provenance, persistence/hash, and lab-configuration regressions.
+
+Local validation: **907 tests passed, 6 opt-in tests skipped**; strict report lint, the existing fixture benchmark gate, and a loopback-only mock smoke check passed. See the [validation snapshot and reproduction commands](docs/report-quality.md#validation-snapshot-result-correctness-and-lab-safety-slice). CI and broader live coverage are separate acceptance checks.
+
+This slice does not close the broader release gates above. Next: a small live vulnerable/protected/error benchmark with independent expectations and sanitized reports; framework-version cleanup and NetExec installation/live AD validation remain open.
+
 ## Scope freeze
 
 No new arsenal, provider expansion, UI rewrite, plugin/MCP layer, autonomous code patching, or hosted SaaS is required to finish this release. New proposals should justify why they are necessary for the validated workflow before entering the active checklist.

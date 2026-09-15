@@ -2,6 +2,15 @@
 
 These live tests are **opt-in** and require the relevant system tools plus Docker. Keep deliberately vulnerable targets local and isolated; only test systems you own or are explicitly authorized to assess. They are separate from the default offline regression suite.
 
+The Compose file pins all four images by digest and binds published ports to `127.0.0.1`. Pinning records the lab baseline, not that an image is secure or current. Review and test digest updates alongside fixture expectations. Existing containers need recreation to pick up port/image changes; inspect their actual bindings before use. Do not forward these ports publicly.
+
+Validate the resolved configuration without starting containers:
+
+```bash
+docker compose -f docker-compose.integration.yml config
+venv/bin/python -m pytest -q tests/test_integration_config.py
+```
+
 ## 1) Start a vulnerable target (OWASP Juice Shop / DVWA)
 
 ```bash
@@ -102,6 +111,8 @@ SUPABASH_INTEGRATION=1 venv/bin/python -m pytest -q tests/test_integration_supab
 ```
 
 These tests skip when `SUPABASH_INTEGRATION=1` is absent or required binaries are unavailable. Record skipped tests as missing validation, not as successful live coverage.
+
+The three integration tests default to a Nuclei rate limit of **20 requests/second**, configurable with `SUPABASH_NUCLEI_RATE` (for example `5` for slower runs). They are not load tests. Their existing teardown stops the Compose project's lab services; do not run them against a project whose containers you need to keep running.
 
 For faster iteration, the integration tests default to minimal Nuclei templates:
 `tests/fixtures/nuclei/juiceshop-min.yaml`, `tests/fixtures/nuclei/dvwa-min.yaml`, and

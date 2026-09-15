@@ -371,6 +371,8 @@ class TestReport(unittest.TestCase):
                     "title": "Prometheus configuration API exposed without authentication",
                     "tool": "nuclei",
                     "evidence": "http://localhost:9090/api/v1/status/config (HTTP 200)",
+                    "source_result_ids": ["result-000005"],
+                    "evidence_artifacts": ["evidence/ai-audit-soc2-20260208-000000/results/005-nuclei.json"],
                 }
             ],
             "evidence_pack": {

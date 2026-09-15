@@ -1,5 +1,6 @@
 import json
 import re
+import shlex
 from typing import Dict, List, Any, Optional
 from supabash.runner import CommandRunner, CommandResult
 from supabash.logger import setup_logger
@@ -98,7 +99,10 @@ class CrackMapExecScanner:
             command.extend(enumerate_options)
 
         if arguments:
-            command.extend(arguments.split())
+            try:
+                command.extend(shlex.split(arguments))
+            except ValueError:
+                return {"success": False, "error": "Invalid NetExec argument quoting", "command": ""}
 
         timeout = resolve_timeout_seconds(timeout_seconds, default=600)
         kwargs = {"timeout": timeout}
@@ -120,108 +124,139 @@ class CrackMapExecScanner:
             }
 
         parsed = self._parse_output(result.stdout, protocol)
+        if not parsed["parsed_line_count"]:
+            return {
+                "success": False,
+                "error": "NetExec produced no recognized result lines; coverage is unknown",
+                "parse_status": "invalid",
+                "scan_data": parsed,
+                "command": result.command,
+            }
         return {
             "success": True,
+            "execution_status": "completed" if parsed["coverage_complete"] else "partial",
+            "parse_status": "valid",
             "scan_data": parsed,
             "command": result.command,
         }
 
     def _parse_output(self, output: str, protocol: str) -> Dict[str, Any]:
-        """
-        Parse CrackMapExec output.
+        """Parse host prefixes separately from authentication and share events.
+
+        Successful authentication (including an administrative-access marker)
+        is an observation, not proof of unintended access or escalation.
         """
         result = {
             "protocol": protocol,
             "hosts": [],
             "credentials": [],
+            "authentication_failures": [],
+            "execution_errors": [],
+            "coverage_complete": True,
             "shares": [],
             "users": [],
             "groups": [],
             "sessions": [],
             "findings": [],
+            "parsed_line_count": 0,
         }
-
-        if not output:
-            return result
-
-        lines = output.splitlines()
-
-        # Patterns for different output types
-        # SMB host info: SMB 192.168.1.1 445 DC01 [*] Windows Server 2019 ...
-        host_pattern = re.compile(
-            r'^(?P<proto>\w+)\s+(?P<ip>(?:\d{1,3}\.){3}\d{1,3})\s+'
-            r'(?P<port>\d+)\s+(?P<hostname>\S+)\s+'
-            r'\[(?P<status>[^\]]+)\]\s*(?P<info>.*)$'
+        ansi = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
+        prefix = re.compile(
+            r"^(?P<proto>\w+)\s+(?P<host>\S+)\s+(?P<port>\d+)\s+"
+            r"(?P<hostname>\S+)\s+(?P<body>.*)$"
         )
-
-        # Credential found: [+] domain\user:password
-        cred_pattern = re.compile(
-            r'\[\+\]\s*(?:(?P<domain>[^\\]+)\\)?(?P<user>\S+):(?P<password>.+)'
+        status_pattern = re.compile(r"^\[(?P<status>[+*!-])\]\s*(?P<body>.*)$")
+        credential_pattern = re.compile(
+            r"^(?:(?P<domain>[^\\\s:]+)\\)?(?P<user>[^\s:]+):(?P<password>.*)$"
         )
-
-        # Share enumeration
         share_pattern = re.compile(
-            r'(?P<share>\S+)\s+(?P<permissions>READ|WRITE|READ,WRITE|NO ACCESS)\s*(?P<remark>.*)?'
+            r"^(?P<share>\S+)\s+(?P<permissions>READ,WRITE|READ|WRITE|NO ACCESS)"
+            r"(?:\s+(?P<remark>.*))?$"
         )
-
-        # User enumeration
-        user_pattern = re.compile(
-            r'(?P<domain>[^\\]+)\\(?P<user>\S+)\s+(?:badpwdcount:\s*(?P<badpwd>\d+))?\s*'
+        authentication_denial = re.compile(
+            r"STATUS_(?:LOGON_FAILURE|ACCESS_DENIED|ACCOUNT_DISABLED|ACCOUNT_LOCKED_OUT|"
+            r"PASSWORD_EXPIRED|PASSWORD_MUST_CHANGE|ACCOUNT_EXPIRED|INVALID_LOGON_HOURS|"
+            r"INVALID_WORKSTATION|NO_SUCH_USER)\b|KDC_ERR_(?:PREAUTH_FAILED|CLIENT_REVOKED)\b|"
+            r"authentication failed|login failed|invalid credentials",
+            re.IGNORECASE,
         )
-
+        hosts = {}
         current_host = None
-
-        for line in lines:
-            line_stripped = line.strip()
-            if not line_stripped:
+        for line in (output or "").splitlines():
+            body = ansi.sub("", line).strip()
+            if not body:
                 continue
+            match = prefix.match(body)
+            prefixed = bool(match and match.group("proto").lower() == protocol.lower())
+            if prefixed:
+                port = int(match.group("port"))
+                if not 1 <= port <= 65535:
+                    continue
+                host = match.group("host")
+                key = (host, port)
+                if key not in hosts:
+                    hosts[key] = {
+                        "ip": host,
+                        "port": port,
+                        "hostname": match.group("hostname"),
+                        "status": "",
+                        "info": "",
+                    }
+                    result["hosts"].append(hosts[key])
+                current_host = hosts[key]
+                body = match.group("body").strip()
+                result["parsed_line_count"] += 1
 
-            # Parse host info
-            host_match = host_pattern.match(line_stripped)
-            if host_match:
-                host_info = {
-                    "ip": host_match.group("ip"),
-                    "port": int(host_match.group("port")),
-                    "hostname": host_match.group("hostname"),
-                    "status": host_match.group("status"),
-                    "info": host_match.group("info").strip(),
-                }
-                result["hosts"].append(host_info)
-                current_host = host_info
-                continue
+            status_match = status_pattern.match(body)
+            status = status_match.group("status") if status_match else ""
+            content = status_match.group("body") if status_match else body
+            host = current_host["ip"] if current_host else None
+            if prefixed and status == "*":
+                # Only discovery lines populate host information. Do not copy
+                # authentication passwords into a less structured info field.
+                current_host["status"] = status
+                current_host["info"] = content
 
-            # Parse credentials
-            cred_match = cred_pattern.search(line_stripped)
-            if cred_match and '[+]' in line_stripped:
-                cred = {
-                    "domain": cred_match.group("domain") or "",
-                    "username": cred_match.group("user"),
-                    "password": cred_match.group("password"),
-                    "host": current_host["ip"] if current_host else None,
-                }
-                result["credentials"].append(cred)
-                continue
-
-            # Check for Pwn3d!
-            if "Pwn3d!" in line_stripped or "(Pwn3d!)" in line_stripped:
+            admin_access = bool(status == "+" and re.search(r"\s+\(Pwn3d!\)\s*$", content))
+            auth_content = re.sub(r"\s+\(Pwn3d!\)\s*$", "", content) if admin_access else content
+            credential = credential_pattern.match(auth_content) if status == "+" else None
+            if credential and current_host is not None:
+                result["credentials"].append({
+                    "domain": credential.group("domain") or "",
+                    "username": credential.group("user"),
+                    "password": credential.group("password"),
+                    "host": host,
+                    "admin_access": admin_access,
+                })
+                if not prefixed:
+                    result["parsed_line_count"] += 1
+            if admin_access and current_host is not None:
                 result["findings"].append({
                     "type": "admin_access",
-                    "message": line_stripped,
-                    "host": current_host["ip"] if current_host else None,
+                    "message": "NetExec reports administrative access; intended authorization is not assessed",
+                    "host": host,
                 })
-                continue
+            if status == "-" and current_host is not None:
+                # A known denial is a completed authentication check. Other
+                # negative events may be connection/module errors, not denials.
+                # Neither path retains an unstructured credential-bearing text.
+                if authentication_denial.search(content):
+                    result["authentication_failures"].append({"host": host, "status": "rejected"})
+                else:
+                    result["execution_errors"].append({"host": host, "status": "incomplete"})
+                    result["coverage_complete"] = False
 
-            # Parse shares (when --shares is used)
-            if "SHARE" in line_stripped.upper() or "READ" in line_stripped or "WRITE" in line_stripped:
-                share_match = share_pattern.search(line_stripped)
-                if share_match:
-                    share = {
-                        "name": share_match.group("share"),
-                        "permissions": share_match.group("permissions"),
-                        "remark": (share_match.group("remark") or "").strip(),
-                        "host": current_host["ip"] if current_host else None,
-                    }
-                    result["shares"].append(share)
+            if status not in {"+", "-"} and current_host is not None:
+                share = share_pattern.match(content)
+                if share:
+                    result["shares"].append({
+                        "name": share.group("share"),
+                        "permissions": share.group("permissions"),
+                        "remark": (share.group("remark") or "").strip(),
+                        "host": host,
+                    })
+                    if not prefixed:
+                        result["parsed_line_count"] += 1
 
         return result
 
